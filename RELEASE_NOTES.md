@@ -1,7 +1,21 @@
-# Named NPC Property 1.1.2
+# Named NPC Property 1.1.3
 
 Assign custom buildings to NPCs through tile names, share property between
 co-owners, and transfer buildings to another NPC or the player.
+
+## Changes in 1.1.3
+
+- The floor-construction **Enter Area Name** dialog accepts dashes and curly
+  apostrophes while preserving the submitted text and other native restrictions.
+- **Rescan named tiles** recovers active named `MapZone` components missing from
+  the native registry, including direct inspector edits to initially unnamed zones.
+- Unmatched zone names remain searchable in **Detected properties**. Select one
+  to see why it has no matching owner, or assign owners explicitly.
+- Rescan reports scanned tiles, recovered zones, and unassigned names in the UI
+  and log. Existing active zones at the same position are preserved.
+- Confirmed `Fish's Abode` and `Fish's Abode - House` resolve to a loaded custom
+  NPC whose full display name is `Fish`. Base NPC functions remain unpatched,
+  and bootstrap `OnDestroy` continues to retain all persistent hooks.
 
 ## Features
 
@@ -25,7 +39,7 @@ co-owners, and transfer buildings to another NPC or the player.
 Requires Silverpine 1.7.3, BepInEx 5, and
 [Modding Tools 1.10.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases).
 
-Close the game and extract `NamedNPCProperty-1.1.2.zip` into `BepInEx/plugins/`.
+Close the game and extract `NamedNPCProperty-1.1.3.zip` into `BepInEx/plugins/`.
 The archive contains the `NamedNPCProperty` folder with the DLL and README.
 Alternatively, put the standalone `NamedNPCProperty.dll` into
 `BepInEx/plugins/NamedNPCProperty/`. Keep one installed copy and restart the game.
@@ -37,11 +51,11 @@ Modding Tools is a separate dependency; game assemblies and player data are not 
 ## Validation
 
 - Release build completed with zero warnings and errors.
-- All 199 automated controller, native-action, and installed-assembly checks passed.
+- All 228 automated controller, native-action, and installed-assembly checks passed.
 - Live Unity gameplay and rendering still need in-game testing.
 
 ## SHA-256
 
-`NamedNPCProperty.dll`: `61609B197A2D1E5D2E9481C0371DB0521A96B73A647DE0B466423C8C4D418B5A`
+`NamedNPCProperty.dll`: `89BF113ED95417F39EB2B404267E242F7D1E00443737574A80210AA36D7B2266`
 
 Created by **Saelac and ChatGPT**.

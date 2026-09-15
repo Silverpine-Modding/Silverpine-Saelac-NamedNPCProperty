@@ -27,6 +27,9 @@ internal static class PropertyController
     private static readonly Dictionary<MonoBehaviour, Action> originals = new();
     private static readonly List<Plot> generatedPlots = new();
     private static readonly HashSet<string> warnedNames = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, string> unmatchedZones = new(StringComparer.OrdinalIgnoreCase);
+    private static int scannedTileCount;
+    private static string lastRescan = "";
     private static GameObject? plotRoot;
     private static WorldInfoManager? world;
     private static float nextRefresh;
@@ -42,6 +45,9 @@ internal static class PropertyController
         tiles.Clear();
         zoneComponents.Clear();
         warnedNames.Clear();
+        unmatchedZones.Clear();
+        scannedTileCount = 0;
+        lastRescan = "";
         world = null;
         Dirty = true;
         nextRefresh = 0;
@@ -91,10 +97,14 @@ internal static class PropertyController
             var resolved = new Dictionary<string, Area?>(StringComparer.Ordinal);
             var next = new Dictionary<Vector2Int, Area>();
             var registry = (Dictionary<Vector2Int, MapZone>)Registered.GetValue(null)!;
+            unmatchedZones.Clear();
+            scannedTileCount = 0;
             foreach (var entry in registry)
             {
                 if (entry.Value == null || !entry.Value.gameObject.activeInHierarchy) continue;
                 string label = entry.Value.zoneName ?? "";
+                if (string.IsNullOrWhiteSpace(label) || label == "Outside") continue;
+                scannedTileCount++;
                 if (!resolved.TryGetValue(label, out var area))
                 {
                     PropertyRule? rule = PropertyRule.Match(PropertyStore.Rules, label);
@@ -113,6 +123,9 @@ internal static class PropertyController
                             PropertyNames.Normalize(label), playerOwned ? Array.Empty<NPCName>() : new[] { (NPCName)id }, playerOwned) : null;
                         if (ambiguous && warnedNames.Add(label))
                             Plugin.Log.LogWarning($"Skipped ambiguous property '{label}': more than one NPC matches. Use a unique full NPC name.");
+                        if (!matched) unmatchedZones[PropertyNames.Normalize(label)] = ambiguous
+                            ? "More than one character matches this name; assign owners explicitly."
+                            : "No loaded NPC or player name matches; select an owner and apply a mapping.";
                     }
                     resolved[label] = area;
                 }
@@ -214,6 +227,10 @@ internal static class PropertyController
         var result = tiles.Values.GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
             .Select(g => new PropertyRule { Name = g.Key, Owners = g.First().Owners.Select(DisplayName).ToList(), PlayerOwned = g.First().PlayerOwned })
             .ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
+        // Unmatched zones must remain selectable so the player can diagnose a name
+        // mismatch or assign explicit owners instead of seeing a missing property.
+        foreach (string zone in unmatchedZones.Keys)
+            if (!result.ContainsKey(zone)) result[zone] = new PropertyRule { Name = zone };
         foreach (var rule in PropertyStore.Rules) result[rule.Name] = rule;
         return result.Values.OrderBy(r => r.Name).ToArray();
     }
@@ -222,6 +239,37 @@ internal static class PropertyController
     {
         Refresh();
         return tiles.TryGetValue(position, out var area) ? area.Name : MapZone.GetPositionZoneName(position);
+    }
+
+    internal static string PropertyStatus(string name)
+    {
+        Refresh();
+        return unmatchedZones.TryGetValue(PropertyNames.Normalize(name), out var reason) ? reason : "";
+    }
+
+    internal static string Rescan()
+    {
+        if (!Plugin.EnabledSetting.Value || WorldInfoManager.Instance == null || Player.Instance == null || SerializationManager.loadingSave)
+            return Summary();
+        var registry = (Dictionary<Vector2Int, MapZone>)Registered.GetValue(null)!;
+        int recovered = 0;
+        // Inspector edits can give an initially unnamed MapZone a label without
+        // calling SetZoneName. Only this explicit rescan searches the whole scene.
+        foreach (var zone in UnityEngine.Object.FindObjectsOfType<MapZone>())
+        {
+            if (zone == null || !zone.gameObject.activeInHierarchy || string.IsNullOrWhiteSpace(zone.zoneName) || zone.zoneName == "Outside") continue;
+            var position = zone.transform.GetVector2IntPosition();
+            if (registry.TryGetValue(position, out var registered) && registered != null && registered.gameObject.activeInHierarchy) continue;
+            zone.SetZoneName(zone.zoneName);
+            recovered++;
+        }
+        Dirty = true;
+        Refresh();
+        string diagnostic = $"Scanned {scannedTileCount} named tiles; recovered {recovered} unregistered zone(s); {unmatchedZones.Count} unassigned zone name(s).";
+        lastRescan = diagnostic;
+        Plugin.Log.LogInfo(diagnostic);
+        foreach (var zone in unmatchedZones) Plugin.Log.LogInfo($"Unassigned zone '{zone.Key}': {zone.Value}");
+        return Summary();
     }
 
     internal static string TransferProperty(string propertyName, string recipient, bool toPlayer)
@@ -320,9 +368,10 @@ internal static class PropertyController
         if (!Plugin.EnabledSetting.Value) return "Named property ownership is disabled.";
         if (WorldInfoManager.Instance == null || Player.Instance == null) return "Load a world to see its named properties.";
         if (SerializationManager.loadingSave) return "The world is loading.";
-        if (tiles.Count == 0) return "No named properties found. Give each property tile a zone name such as Hayden - Garage.";
+        string scanSummary = lastRescan.Length > 0 ? lastRescan + "\n\n" : "";
+        if (tiles.Count == 0) return scanSummary + "No assigned properties found. Use Property names and owners to inspect detected zone names and assign an owner.";
         string playerSummary = tiles.Values.Any(a => a.PlayerOwned) ? $"Player: {tiles.Values.Count(a => a.PlayerOwned)} owned tiles. Full property access.\n\n" : "";
-        return playerSummary + string.Join("\n\n", tiles.SelectMany(kv => kv.Value.Owners.Select(owner => (kv.Key, owner))).GroupBy(kv => kv.owner).OrderBy(g => DisplayName(g.Key)).Select(g =>
+        return scanSummary + playerSummary + string.Join("\n\n", tiles.SelectMany(kv => kv.Value.Owners.Select(owner => (kv.Key, owner))).GroupBy(kv => kv.owner).OrderBy(g => DisplayName(g.Key)).Select(g =>
         {
             NPCName owner = g.Key;
             string name = DisplayName(owner);

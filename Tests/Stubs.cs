@@ -4,6 +4,7 @@ namespace UnityEngine
 {
     public class Object
     {
+        public static T[] FindObjectsOfType<T>() where T : class => GameObject.All.Where(g => g.activeInHierarchy).SelectMany(g => g.components.OfType<T>()).ToArray();
         public static void Destroy(Object value) { }
         public static GameObject Instantiate(GameObject template)
         {
@@ -27,12 +28,13 @@ namespace UnityEngine
     public enum HideFlags { None, DontSave }
     public class GameObject : Object
     {
+        public static readonly List<GameObject> All = new();
         public readonly Transform transform = new();
         public readonly List<object> components = new();
         public string name;
         public bool activeInHierarchy = true;
         public HideFlags hideFlags;
-        public GameObject(string name = "") { this.name = name; }
+        public GameObject(string name = "") { this.name = name; All.Add(this); }
         public void SetActive(bool active) => activeInHierarchy = active;
         public T AddComponent<T>() where T : MonoBehaviour, new()
         {
@@ -85,7 +87,7 @@ namespace NamedNPCProperty
         public void LogError(string text) => throw new Exception(text);
     }
 }
-public enum NPCName { None, Hayden, Orson, Custom1, Custom2 }
+public enum NPCName { None, Hayden, Orson, Custom1, Custom2, Custom3 }
 public class NeuralNPC : UnityEngine.MonoBehaviour
 {
     public static readonly Dictionary<NPCName, NeuralNPC> neuralNPCs = new();
@@ -196,7 +198,7 @@ public class MapZone : UnityEngine.MonoBehaviour
     private static readonly Dictionary<UnityEngine.Vector2Int, MapZone> registered = new();
     public string zoneName = "";
     public Action<string>? BeforeRename;
-    public void SetZoneName(string name) { BeforeRename?.Invoke(name); zoneName = name; }
+    public void SetZoneName(string name) { BeforeRename?.Invoke(name); zoneName = name; registered[transform.position] = this; }
     public static string GetPositionZoneName(UnityEngine.Vector2Int p) => registered.TryGetValue(p, out var zone) ? zone.zoneName : "Outside";
     public static void Clear() => registered.Clear();
     public static MapZone Set(int x, int y, string name)
@@ -207,6 +209,11 @@ public class MapZone : UnityEngine.MonoBehaviour
         registered[new(x, y)] = zone;
         return zone;
     }
+}
+public class GrassTileHandler : UnityEngine.MonoBehaviour
+{
+    public string SubmittedName = "";
+    public void SubmitName(string value) => SubmittedName = value;
 }
 public static class Turfs
 {

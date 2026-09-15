@@ -100,8 +100,7 @@ public sealed class PropertyWindow : ModToolBehaviour
         GUILayout.Space(18);
         if (GUILayout.Button("Rescan named tiles", button!, GUILayout.Height(52)))
         {
-            PropertyController.Dirty = true;
-            summary = PropertyController.Summary();
+            summary = PropertyController.Rescan();
         }
         GUILayout.Space(18);
         GUILayout.Label(summary, label!);
@@ -144,7 +143,7 @@ public sealed class PropertyWindow : ModToolBehaviour
                 selectedOwners.Clear();
                 selectedOwners.UnionWith(rule.Owners);
                 playerOwner = rule.PlayerOwned;
-                message = "";
+                message = PropertyController.PropertyStatus(rule.Name);
             }
         GUILayout.EndScrollView();
         GUILayout.EndVertical();
@@ -159,6 +158,7 @@ public sealed class PropertyWindow : ModToolBehaviour
             selectedOwners.Clear();
             if (current != null) selectedOwners.UnionWith(current.Owners);
             playerOwner = current?.PlayerOwned ?? false;
+            message = PropertyController.PropertyStatus(propertyName);
         }
         GUILayout.Space(10);
         GUILayout.Label($"Owners ({selectedOwners.Count + (playerOwner ? 1 : 0)} selected)", label!);

@@ -16,7 +16,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "Saelac.Silverpine.NamedNPCProperty";
     public const string PluginName = "Named NPC Property";
-    public const string PluginVersion = "1.1.2";
+    public const string PluginVersion = "1.1.3";
     internal static ManualLogSource Log = null!;
     internal static ConfigEntry<bool> EnabledSetting = null!, CustomKeyOffers = null!;
 
@@ -75,6 +75,13 @@ internal static class ZoneChangedPatch
             yield return AccessTools.Method(typeof(MapZone), name);
     }
     private static void Postfix() => PropertyController.Dirty = true;
+}
+
+[HarmonyPatch(typeof(TextInputUI), nameof(TextInputUI.Open))]
+internal static class FloorNameInputPatch
+{
+    private static void Prefix(string labelText, ref Predicate<string> validateCallback, Action<string> submitCallback) =>
+        PropertyNameInput.ExtendFloorValidation(labelText, ref validateCallback, submitCallback);
 }
 
 [HarmonyPatch(typeof(WorldInfoManager), nameof(WorldInfoManager.IsOnPlayerOwnedPlot))]

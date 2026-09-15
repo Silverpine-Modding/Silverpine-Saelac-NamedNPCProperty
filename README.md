@@ -1,4 +1,4 @@
-# Named NPC Property 1.1.2
+# Named NPC Property 1.1.3
 
 [Download the latest release](https://github.com/Silverpine-Modding/Silverpine-Saelac-NamedNPCProperty/releases/latest)
 
@@ -19,7 +19,7 @@ Overnight invitations from any co-owner cover the shared property's beds.
 
 ## Automatic ownership
 
-Set the **map-zone name of each property tile**, including tiles underneath
+Set **MapZone > zoneName** on each property tile, including tiles underneath
 doors, walls, beds, and furniture. Examples:
 
 | Tile zone name | Owner |
@@ -32,6 +32,8 @@ doors, walls, beds, and furniture. Examples:
 | `Mara Vell's tavern - Comon` | Mara Vell |
 | `James' Forge - Yard` | James |
 | `Hayden's Odd Little Place - Back Corner` | Hayden |
+| `Fish's Abode` | Fish |
+| `Fish's Abode - House` | Fish |
 
 Any nonempty property label after `NPC Name - `, `NPC Name's `, or `NPC Name' `
 works, including shops, taverns, garages, and any other wording. The player's
@@ -41,6 +43,12 @@ room-name dictionary or spelling requirement. NPC names must match a
 loaded NPC's complete display name. Matching ignores capitalization, repeated
 whitespace, curly apostrophes, and en/em dashes. Partial or duplicate NPC names
 are not guessed. Bare `Hayden's` without any following text does not match.
+
+Custom NPCs use their full in-game display name, just like base NPCs. They must
+be loaded and initialized in the current world to resolve automatic ownership.
+The **Enter Area Name** dialog shown when constructing a floor accepts dashes
+and curly apostrophes. The submitted name is preserved as typed; other native
+character restrictions still apply.
 
 Ownership applies to the explicitly labeled tiles. Labeling one tile does not
 claim nearby unlabeled land. Irregular shapes and disconnected rooms are
@@ -206,8 +214,19 @@ original game behavior.
 ## Refresh, configuration, and persistence
 
 The overview shows detected owners, tile/door/bed counts, and individual key
-access. **Rescan named tiles** forces a refresh. Normal scans run every two
-seconds and after zone changes/load; doors and beds synchronize before use.
+access. **Rescan named tiles** refreshes ownership and finds active named
+`MapZone` components missing from the game's zone registry. This can happen
+when a tile inspector changes an initially unnamed zone's field directly.
+Rescanning registers these through the native `SetZoneName` method without
+replacing a different active zone already registered at the same position.
+
+The rescan report lists scanned tiles, recovered zones, and unassigned names.
+**Detected properties** includes unmatched zone names so you can search for
+them, select one to see the matching problem, and assign an explicit owner.
+For example, `Fish's Abode` remains visible if Fish is missing or the name
+does not match a loaded NPC. No ownership is guessed for unmatched names.
+Normal scans run every two seconds and after zone changes/load; doors and beds
+synchronize before use. Only an explicit rescan searches the whole active scene.
 
 Main-menu settings are also available at **Modding Tools > Named NPC Property**.
 The configuration file is generated at:
@@ -266,7 +285,7 @@ dotnet build 'Plugin Development/NamedNPCProperty/Tests/NamedNPCProperty.Tests.c
 dotnet 'Plugin Development/NamedNPCProperty/Tests/bin/Release/net9.0/NamedNPCProperty.Tests.dll'
 ```
 
-The **199 automated checks** execute the actual ownership controller, name
+The **228 automated checks** execute the actual ownership controller, name
 matcher, transfer, door and sleepover handlers, mapping codec, and metadata store against
 a small simulated world. They cover owner/key changes, rollback, player rights,
 shared owners, version 1 save migration, and local knock boundaries. Sleepover
@@ -275,6 +294,8 @@ notification hook connected, including secondary co-owners and permission
 boundaries. They inspect the
 installed game and compiled plugin with Mono.Cecil to check patch targets,
 native invitation/key hooks, Modding Tools integration, and bootstrap lifecycle.
+They also cover floor-name validation, both Fish labels, recovery of missing
+zone registrations, unmatched-name diagnostics, and inactive/overlapping zones.
 These are automated regression/compatibility checks, not a live Unity playtest.
 
 Recommended in-game check: label a small property with a bed and door, assign two

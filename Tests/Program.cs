@@ -440,6 +440,60 @@ Plugin.EnabledSetting.Value = true; SerializationManager.loadingSave = true;
 Check(PropertySleepovers.OnNativeNotification("Mara Vell allows you to sleep at her place for tonight.") == 0 && invitedFrontBed.remainingFreeForUseHours == 0, "world loading cannot apply a new shared invitation");
 SerializationManager.loadingSave = false;
 
+// Floor-name validation is extended only for the native construction prompt.
+Predicate<string> nativeAreaValidation = value => value.All(c => char.IsLetter(c) || c == ' ' || c == '\'');
+var namingFloor = Put<GrassTileHandler>(-90, -90);
+Action<string> submitFloorName = namingFloor.SubmitName;
+var floorValidation = nativeAreaValidation;
+PropertyNameInput.ExtendFloorValidation("Enter Area Name", ref floorValidation, submitFloorName);
+Check(!nativeAreaValidation("Hayden - Garage") && floorValidation("Hayden - Garage"), "floor construction accepts an owner/property dash rejected by the native dialog");
+foreach (string areaName in new[] { "Fish's abode", "Fish's Abode - House", "Fish’s Abode – House", "Fish’s Abode — House", "Anne-Marie - House" })
+    Check(floorValidation(areaName), "floor naming accepts " + areaName);
+foreach (string invalidArea in new[] { "Fish@House", "Fish\nHouse", "Fish123", "<b>Fish</b>" })
+    Check(!floorValidation(invalidArea), "floor naming retains native rejection for " + invalidArea.Replace("\n", "\\n"));
+submitFloorName("Fish's Abode - House");
+Check(namingFloor.SubmittedName == "Fish's Abode - House", "validation leaves the submitted property label and callback unchanged");
+var otherPromptValidation = nativeAreaValidation;
+PropertyNameInput.ExtendFloorValidation("Enter Item Name", ref otherPromptValidation, submitFloorName);
+Check(ReferenceEquals(otherPromptValidation, nativeAreaValidation), "unrelated text prompts keep their original validator");
+PropertyNameInput.ExtendFloorValidation("Enter Area Name", ref otherPromptValidation, _ => { });
+Check(ReferenceEquals(otherPromptValidation, nativeAreaValidation), "an identically labeled dialog from another caller keeps its original validator");
+Plugin.EnabledSetting.Value = false;
+PropertyNameInput.ExtendFloorValidation("Enter Area Name", ref otherPromptValidation, submitFloorName);
+Check(ReferenceEquals(otherPromptValidation, nativeAreaValidation), "disabling the plugin restores native floor-name validation");
+Plugin.EnabledSetting.Value = true;
+
+var fish = NPC(NPCName.Custom3, "Fish");
+MapZone.Set(300, 300, "Fish's Abode");
+MapZone.Set(301, 300, "Fish's Abode - House");
+Refresh();
+Check(PropertyController.TryOwner(new(300, 300), out var fishOwner) && fishOwner == NPCName.Custom3 &&
+    PropertyController.TryOwner(new(301, 300), out var fishRoomOwner) && fishRoomOwner == NPCName.Custom3,
+    "Fish's Abode and Fish's Abode - House resolve from the actual registered MapZone.zoneName");
+Check(PropertyController.KnownProperties().Any(r => r.Name == "Fish's Abode" && r.Owners.Contains("Fish")), "Fish's registered property appears in the detected property list");
+var inspectorZone = Put<MapZone>(302, 300);
+inspectorZone.zoneName = "Fish's Abode - Guest Room";
+Refresh();
+Check(!PropertyController.TryOwners(new(302, 300), out _), "test reproduces an inspector edit absent from the native map-zone registry");
+string scanResult = PropertyController.Rescan();
+Check(PropertyController.TryOwner(new(302, 300), out var recoveredOwner) && recoveredOwner == NPCName.Custom3 &&
+    MapZone.GetPositionZoneName(new(302, 300)) == inspectorZone.zoneName, "explicit rescan restores an inspector-edited zone's native registration and NPC ownership");
+Check(scanResult.Contains("recovered 1 unregistered") && PropertyController.Summary().Contains("recovered 1 unregistered"), "rescan report persists when the overview refreshes");
+var unknownZone = Put<MapZone>(303, 300); unknownZone.zoneName = "Missing Resident's Abode";
+PropertyController.Rescan();
+Check(PropertyController.KnownProperties().Any(r => r.Name == unknownZone.zoneName && r.Owners.Count == 0) &&
+    !PropertyController.TryOwners(new(303, 300), out _), "detected zones with unmatched NPC names stay visible without receiving guessed ownership");
+Check(PropertyController.PropertyStatus(unknownZone.zoneName).Contains("No loaded NPC or player name matches"), "selecting an unmatched property explains why automatic ownership failed");
+PropertyStore.SaveRule(unknownZone.zoneName, new[] { "Fish" });
+Check(PropertyController.TryOwner(new(303, 300), out var mappedFish) && mappedFish == NPCName.Custom3 &&
+    PropertyController.PropertyStatus(unknownZone.zoneName) == "", "an unmatched detected zone can be assigned to Fish through an explicit mapping");
+var inactiveZone = Put<MapZone>(304, 300); inactiveZone.zoneName = "Fish's Abode - Inactive"; inactiveZone.gameObject.SetActive(false);
+PropertyController.Rescan();
+Check(MapZone.GetPositionZoneName(new(304, 300)) == "Outside", "rescan does not register inactive templates or pooled tiles");
+var overlappingZone = Put<MapZone>(300, 300); overlappingZone.zoneName = "Other - Overlap";
+PropertyController.Rescan();
+Check(MapZone.GetPositionZoneName(new(300, 300)) == "Fish's Abode", "rescan does not overwrite another active zone registered at the same tile");
+
 // Verify compatibility against the installed game's metadata; no Unity process is launched.
 string root = Directory.GetCurrentDirectory();
 using var native = AssemblyDefinition.ReadAssembly(Path.Combine(root, "Silverpine_Data", "Managed", "Assembly-CSharp.dll"));
@@ -450,10 +504,12 @@ foreach (var pair in new Dictionary<string, string[]>
     ["MapZone"] = new[] { "Start", "OnDestroy", "SetZoneName", "RenameZone", "Deserialize" },
     ["SerializationManager"] = new[] { "Load" }, ["Door"] = new[] { "TryLock", "TryUnlock", "OnInteract", "Open", "DisplayKnockDialog", "OnSteppedOn", "Serialize", "Deserialize" },
     ["Bed"] = new[] { "OnInteract", "Serialize", "Deserialize" }, ["Pickupable"] = new[] { "Serialize", "Deserialize" }, ["WorldItem"] = new[] { "Serialize", "Deserialize" },
-    ["UpperNotificationUI"] = new[] { "OneOff" }
+    ["UpperNotificationUI"] = new[] { "OneOff" }, ["TextInputUI"] = new[] { "Open" }
 })
     Check(pair.Value.All(name => Native(pair.Key).Methods.Count(m => m.Name == name) == 1), "installed game exposes unambiguous patch targets for " + pair.Key);
 Check(Native("MapZone").Fields.Any(f => f.Name == "registered" && f.IsStatic), "native map-zone registry is available");
+Check(Native("TextInputUI").Methods.Single(m => m.Name == "Open").Parameters.Select(p => p.Name).SequenceEqual(new[] { "labelText", "validateCallback", "submitCallback", "allowClosing" }), "native text-input arguments support the scoped floor-validator patch");
+Check(Native("GrassTileHandler").Methods.Any(m => m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == "SetZoneName")), "native area submission is an instance callback on GrassTileHandler");
 Check(Native("Door").Fields.Any(f => f.Name == "keyItem" && f.FieldType.FullName == "System.String"), "native named-key field remains compatible with managed doors");
 Check(Native("RoutineArgument_SeekPlayerAndTalk").Fields.Any(f => f.Name == "confrontation") && Native("NPCRoutineExecutor").Methods.Any(m => m.Name == "GetCurrentAndPreOverrideRoutines"), "native active-event metadata supports duplicate prevention");
 Check(Native("Confrontation_GiveKeys").Methods.Single(m => m.Name == "OnBeforeDialogBegins").Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "UnlockPlot"), "native key-giving event still calls plot unlock");
@@ -487,4 +543,8 @@ Check(new[] { "UnlockPropertyPatch", "PropertyObjectsPatch", "PropertyPositionPa
     .Where(m => m.HasBody).SelectMany(m => m.Body.Instructions).Any(i => i.Operand is MethodReference m && m.Name == "HasPropertyOverrides")), "native plot unlocks and searches retain filtering for former owners after full transfers");
 Check(plugin.MainModule.Types.Single(t => t.Name == "SharedSleepoverPatch").Methods.Single(m => m.Name == "Postfix").Body.Instructions.Any(i =>
     i.Operand is MethodReference m && m.DeclaringType.Name == "PropertySleepovers" && m.Name == "OnNativeNotification"), "compiled notification postfix connects native invitations to shared-bed permission");
+Check(plugin.MainModule.Types.Single(t => t.Name == "FloorNameInputPatch").Methods.Single(m => m.Name == "Prefix").Body.Instructions.Any(i =>
+    i.Operand is MethodReference m && m.Name == "ExtendFloorValidation"), "compiled input patch enables dashes in the native floor-name prompt");
+Check(plugin.MainModule.Types.Single(t => t.Name == "PropertyWindow").Methods.Single(m => m.Name == "DrawOverview").Body.Instructions.Any(i =>
+    i.Operand is MethodReference m && m.Name == "Rescan"), "the overview rescan button performs native-zone registration recovery");
 Console.WriteLine($"All {passed} checks passed.");
