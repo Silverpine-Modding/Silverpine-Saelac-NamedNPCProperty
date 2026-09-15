@@ -494,6 +494,78 @@ var overlappingZone = Put<MapZone>(300, 300); overlappingZone.zoneName = "Other 
 PropertyController.Rescan();
 Check(MapZone.GetPositionZoneName(new(300, 300)) == "Fish's Abode", "rescan does not overwrite another active zone registered at the same tile");
 
+// Vanilla labels preserve native object permissions; a constructed extension remains eligible.
+var gareth = NPC(NPCName.Gareth, "Gareth");
+var nativePublicZone = MapZone.Set(400, 400, "Gareth's Tavern - Common Room");
+nativePublicZone.gameObject.AddComponent<GrassTileHandler>(); // Vanilla floors have this too.
+MapZone.Set(401, 400, "Gareth's Tavern - Gareth's Bedroom");
+MapZone.Set(402, 400, "Gareth's Tavern - Large Guest Room");
+var publicDoor = Put<Door>(400, 400);
+var privateDoor = Put<Door>(401, 400); privateDoor.owners.Add(NPCName.Gareth);
+var guestDoor = Put<Door>(402, 400); guestDoor.SetSpecialKey("Guest Room Key"); guestDoor.isLocked = true;
+var nativeGuestBed = Put<Bed>(402, 400); nativeGuestBed.owner = NPCName.None;
+var nativeChair = Put<Pickupable>(400, 400); nativeChair.owned = false;
+var nativeStock = Put<WorldItem>(400, 400); nativeStock.owned = true;
+var tavernPlot = new GameObject().AddComponent<Plot>();
+tavernPlot.owners.Add(NPCName.Gareth); tavernPlot.bounds = new BoundsInt(400, 400, 0, 3, 1, 1);
+Refresh();
+Check(!PropertyController.TryOwners(new(400, 400), out _) && !PropertyController.HasPropertyOverrides(NPCName.Gareth), "vanilla tavern labels fall through to native ownership and plot functions");
+Check(publicDoor.owners.Count == 0 && privateDoor.owners.SequenceEqual(new[] { NPCName.Gareth }) && guestDoor.owners.Count == 0,
+    "public, private, and rented vanilla doors retain their distinct original owner lists");
+Check(nativeGuestBed.owner == NPCName.None && !nativeChair.owned && nativeStock.owned, "vanilla rental beds and public furniture retain native ownership");
+Check(!publicDoor.TryLock(gareth.gameObject) && privateDoor.TryLock(gareth.gameObject), "native ownership-based locking cannot claim the tavern's public door but still locks Gareth's private door");
+Check(!PropertyDoors.CanPlayerOpen(publicDoor) && !PropertyDoors.MayUnlock(publicDoor, gareth.gameObject), "managed door permission checks do not grant new rights on vanilla public doors");
+Check(PropertyController.PropertyStatus(nativePublicZone.zoneName).Contains("Vanilla property") &&
+    PropertyController.KnownProperties().Any(r => r.Name == nativePublicZone.zoneName), "preserved vanilla zones remain discoverable with an explicit preservation status");
+Check(PropertyController.Rescan().Contains("vanilla zone name(s) preserved") && publicDoor.owners.Count == 0, "rescanning reports preservation and does not take over vanilla public doors");
+foreach (string vanilla in new[] { "Hayden's House", "Hayden's Bakery", "Aldric's Store", "Rosalyn's Shop", "Orson's Hunting Cabin", "Acacia's Den", "Celandine's and Oriana's Home", "Abandoned Shed", "Guild Hall", "Redmere House", "Jail", "Bathhouse", "Watchtower", "Dungeon" })
+    Check(VanillaProperties.Contains(vanilla + " - Room"), "preserves vanilla property and its subareas: " + vanilla);
+Check(VanillaProperties.Contains("  GARETH’S   TAVERN — Common Room "), "vanilla preservation normalizes capitalization, whitespace, and typographic punctuation");
+Check(!VanillaProperties.Contains("Gareth's Tavern Annex") && !VanillaProperties.Contains("Gareth - Garage") && !VanillaProperties.Contains("Fish's abode"),
+    "native label protection does not swallow new property names or Fish's original label");
+MapZone.Set(405, 400, "Gareth - Garage");
+var newGarethDoor = Put<Door>(405, 400);
+Refresh();
+Check(newGarethDoor.TryLock(gareth.gameObject) && newGarethDoor.owners.SequenceEqual(new[] { NPCName.Gareth }) && publicDoor.owners.Count == 0,
+    "Gareth can lock his new garage without acquiring public tavern doors");
+Check(PropertyController.GetPositions(NPCName.Gareth).Contains(new(405, 400)) && PropertyController.GetPositions(NPCName.Gareth).Contains(new(400, 400)) &&
+    tavernPlot.bounds.xMax == 403 && tavernPlot.owners.SequenceEqual(new[] { NPCName.Gareth }), "new property supplements native plot searches without altering the original plot");
+
+// An earlier mod version could save a locked public door while restoring its original empty owner list.
+publicDoor.isLocked = true;
+MapZone.Set(406, 400, "Gareth's Tavern - Closed Wing");
+var inactivePublicDoor = Put<Door>(406, 400); inactivePublicDoor.isLocked = true; inactivePublicDoor.gameObject.SetActive(false);
+Check(PropertyDoors.RepairableVanillaDoors().SequenceEqual(new[] { publicDoor }) && publicDoor.isLocked,
+    "repair preview identifies only the ownerless keyless vanilla door and does not unlock it automatically");
+Check(PropertyDoors.RepairVanillaDoors() == 1 && !publicDoor.isLocked && privateDoor.isLocked && guestDoor.isLocked && newGarethDoor.isLocked && inactivePublicDoor.isLocked,
+    "explicit repair leaves private, item-key, custom-property, and inactive doors locked");
+Check(PropertyDoors.RepairVanillaDoors() == 0, "repeating public-door repair has no additional effect");
+SerializationManager.loadingSave = true; publicDoor.isLocked = true;
+Check(PropertyDoors.RepairVanillaDoors() == 0 && publicDoor.isLocked, "public-door repair cannot run while loading a save");
+SerializationManager.loadingSave = false;
+
+PropertyStore.SaveRule("Gareth's Tavern - Common Room", new[] { "Fish" });
+Check(publicDoor.owners.SequenceEqual(new[] { NPCName.Custom3 }) && PropertyController.PropertyStatus(nativePublicZone.zoneName) == "" &&
+    privateDoor.owners.SequenceEqual(new[] { NPCName.Gareth }), "an explicit vanilla-room assignment overrides preservation only for that room");
+publicDoor.owners.Clear(); // Also exclude a mapping whose object ownership has not synchronized yet.
+Plugin.EnabledSetting.Value = false;
+Check(!PropertyDoors.RepairableVanillaDoors().Contains(publicDoor), "repair excludes explicitly mapped vanilla names even while named ownership is disabled");
+Plugin.EnabledSetting.Value = true;
+PropertyStore.DeleteRule("Gareth's Tavern - Common Room");
+Check(publicDoor.owners.Count == 0 && !PropertyController.TryOwners(new(400, 400), out _) && nativeGuestBed.owner == NPCName.None,
+    "removing an explicit vanilla assignment restores native door and bed behavior");
+string acquiredTavern = PropertyController.TransferProperty("Gareth's Tavern", "", true);
+Check(acquiredTavern == "Rowan's Tavern" && PropertyController.PlayerOwns(new(400, 400)) && PropertyController.PlayerOwns(new(401, 400)),
+    "the player can deliberately acquire and rename a preserved vanilla property");
+Check(PropertyController.CanPlayerAccess(new(402, 400)) && privateDoor.owners.Count == 0,
+    "deliberate vanilla transfer grants player access and updates the transferred doors");
+string restoredTavern = PropertyController.TransferProperty(acquiredTavern, "Gareth", false);
+Check(restoredTavern == "Gareth's Tavern" && PropertyController.TryOwner(new(400, 400), out var restoredOwner) && restoredOwner == NPCName.Gareth,
+    "an explicit transfer back to a protected vanilla name remains authoritative");
+PropertyStore.DeleteRule(restoredTavern);
+Check(publicDoor.owners.Count == 0 && privateDoor.owners.SequenceEqual(new[] { NPCName.Gareth }) && nativeGuestBed.owner == NPCName.None,
+    "removing the transfer mapping restores the original distinct vanilla object owners");
+
 // Verify compatibility against the installed game's metadata; no Unity process is launched.
 string root = Directory.GetCurrentDirectory();
 using var native = AssemblyDefinition.ReadAssembly(Path.Combine(root, "Silverpine_Data", "Managed", "Assembly-CSharp.dll"));
@@ -511,6 +583,9 @@ Check(Native("MapZone").Fields.Any(f => f.Name == "registered" && f.IsStatic), "
 Check(Native("TextInputUI").Methods.Single(m => m.Name == "Open").Parameters.Select(p => p.Name).SequenceEqual(new[] { "labelText", "validateCallback", "submitCallback", "allowClosing" }), "native text-input arguments support the scoped floor-validator patch");
 Check(Native("GrassTileHandler").Methods.Any(m => m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == "SetZoneName")), "native area submission is an instance callback on GrassTileHandler");
 Check(Native("Door").Fields.Any(f => f.Name == "keyItem" && f.FieldType.FullName == "System.String"), "native named-key field remains compatible with managed doors");
+Check(Native("Door").Methods.Single(m => m.Name == "TryLock").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "owners") &&
+    Native("RoutineArgument_LockAllDoors").Methods.Single(m => m.Name == "OnArrivedAtInitialRoutineTargetPosition").Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "TryLock"),
+    "native bulk locking uses the door owner list preserved by the regression scenario");
 Check(Native("RoutineArgument_SeekPlayerAndTalk").Fields.Any(f => f.Name == "confrontation") && Native("NPCRoutineExecutor").Methods.Any(m => m.Name == "GetCurrentAndPreOverrideRoutines"), "native active-event metadata supports duplicate prevention");
 Check(Native("Confrontation_GiveKeys").Methods.Single(m => m.Name == "OnBeforeDialogBegins").Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "UnlockPlot"), "native key-giving event still calls plot unlock");
 Check(Native("Bed").Methods.Single(m => m.Name == "OnInteract").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "remainingFreeForUseHours"), "native bed interaction supports temporary invitation access");

@@ -1,21 +1,29 @@
-# Named NPC Property 1.1.3
+# Named NPC Property 1.1.4
 
 Assign custom buildings to NPCs through tile names, share property between
 co-owners, and transfer buildings to another NPC or the player.
 
-## Changes in 1.1.3
+## Changes in 1.1.4
 
-- The floor-construction **Enter Area Name** dialog accepts dashes and curly
-  apostrophes while preserving the submitted text and other native restrictions.
-- **Rescan named tiles** recovers active named `MapZone` components missing from
-  the native registry, including direct inspector edits to initially unnamed zones.
-- Unmatched zone names remain searchable in **Detected properties**. Select one
-  to see why it has no matching owner, or assign owners explicitly.
-- Rescan reports scanned tiles, recovered zones, and unassigned names in the UI
-  and log. Existing active zones at the same position are preserved.
-- Confirmed `Fish's Abode` and `Fish's Abode - House` resolve to a loaded custom
-  NPC whose full display name is `Fish`. Base NPC functions remain unpatched,
-  and bootstrap `OnDestroy` continues to retain all persistent hooks.
+- Automatic ownership preserves Silverpine's existing property names and their
+  subareas. Public doors in places such as Gareth's tavern retain their original
+  owner lists, so naming detection no longer makes them eligible for NPC locking.
+- Vanilla beds, furniture, plot permissions, door keys, and interactions keep
+  native handling. Native NPC functions and routines remain unpatched.
+- New names such as `Gareth - Garage`, `Gareth's Tavern Annex`, and `Fish's abode`
+  still work automatically. Explicit owner mappings and transfers can deliberately
+  override a protected property. Removing the mapping restores native handling
+  when the tiles still have their protected names.
+- Preserved vanilla names remain selectable with a clear status message.
+  Rescan reports how many vanilla zone names it preserved.
+- Added **Unlock unowned vanilla doors** to the Overview. Earlier versions could
+  leave a saved public door locked. This manual action unlocks only active,
+  ownerless, keyless doors in preserved vanilla zones, excluding explicitly mapped
+  properties. Private, keyed, and managed custom doors retain their lock states.
+
+Protection follows vanilla names, including relocated buildings. A newly built
+property using exactly the same protected name also needs an explicit assignment;
+use a distinct name when it should be managed separately from the vanilla building.
 
 ## Features
 
@@ -39,7 +47,7 @@ co-owners, and transfer buildings to another NPC or the player.
 Requires Silverpine 1.7.3, BepInEx 5, and
 [Modding Tools 1.10.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases).
 
-Close the game and extract `NamedNPCProperty-1.1.3.zip` into `BepInEx/plugins/`.
+Close the game and extract `NamedNPCProperty-1.1.4.zip` into `BepInEx/plugins/`.
 The archive contains the `NamedNPCProperty` folder with the DLL and README.
 Alternatively, put the standalone `NamedNPCProperty.dll` into
 `BepInEx/plugins/NamedNPCProperty/`. Keep one installed copy and restart the game.
@@ -48,14 +56,21 @@ Open **Inventory > Mods > Named NPC Property** to manage owners and transfers.
 Save the game after changing property mappings or transferring a building.
 Modding Tools is a separate dependency; game assemblies and player data are not included.
 
+If public doors were affected by an earlier version, restart with 1.1.4, select
+**Overview > Unlock unowned vanilla doors**, and save. The button shows the number
+of eligible doors. It also unlocks any intentionally locked doors meeting those
+criteria; it never runs automatically.
+
 ## Validation
 
 - Release build completed with zero warnings and errors.
-- All 228 automated controller, native-action, and installed-assembly checks passed.
+- All 265 automated controller, native-action, and installed-assembly checks passed.
+- Inspected 6,729 native zone components; all 28 distinct nonempty vanilla zone
+  names are covered by the protection rules, including the tavern's 148 zone tiles.
 - Live Unity gameplay and rendering still need in-game testing.
 
 ## SHA-256
 
-`NamedNPCProperty.dll`: `89BF113ED95417F39EB2B404267E242F7D1E00443737574A80210AA36D7B2266`
+`NamedNPCProperty.dll`: `19F6426AA37BA9E8B6E0BC9227911205976CED9C1B9693197D12C4E12CFBCE37`
 
 Created by **Saelac and ChatGPT**.

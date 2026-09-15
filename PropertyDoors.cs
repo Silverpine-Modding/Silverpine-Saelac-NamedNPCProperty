@@ -10,6 +10,28 @@ internal static class PropertyDoors
     internal const int KnockRange = 12, BangRange = 24;
     private static readonly System.Reflection.FieldInfo KeyItem = AccessTools.Field(typeof(Door), "keyItem");
 
+    internal static Door[] RepairableVanillaDoors()
+    {
+        if (WorldInfoManager.Instance == null || Player.Instance == null || SerializationManager.loadingSave)
+            return Array.Empty<Door>();
+        PropertyController.Refresh();
+        return Door.allDoors.Where(door =>
+        {
+            if (door == null || !door.gameObject.activeInHierarchy || !door.isLocked || door.owners == null || door.owners.Count != 0) return false;
+            string label = MapZone.GetPositionZoneName(door.transform.GetVector2IntPosition());
+            return VanillaProperties.Contains(label) && PropertyRule.Match(PropertyStore.Rules, label) == null &&
+                string.IsNullOrEmpty(KeyItem.GetValue(door) as string);
+        }).ToArray();
+    }
+
+    internal static int RepairVanillaDoors()
+    {
+        var doors = RepairableVanillaDoors();
+        foreach (var door in doors) door.isLocked = false;
+        Plugin.Log.LogInfo($"Unlocked {doors.Length} ownerless, keyless doors in preserved vanilla zones at the player's request.");
+        return doors.Length;
+    }
+
     internal static bool CanPlayerOpen(Door door)
     {
         if (!PropertyController.TryOwners(door.transform.GetVector2IntPosition(), out _)) return false;

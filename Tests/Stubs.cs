@@ -87,7 +87,7 @@ namespace NamedNPCProperty
         public void LogError(string text) => throw new Exception(text);
     }
 }
-public enum NPCName { None, Hayden, Orson, Custom1, Custom2, Custom3 }
+public enum NPCName { None, Hayden, Orson, Gareth, Custom1, Custom2, Custom3 }
 public class NeuralNPC : UnityEngine.MonoBehaviour
 {
     public static readonly Dictionary<NPCName, NeuralNPC> neuralNPCs = new();
@@ -120,6 +120,13 @@ public class Door : UnityEngine.MonoBehaviour
     private string keyItem = "";
     #pragma warning restore CS0414
     public void SetSpecialKey(string name) => keyItem = name;
+    public bool TryLock(UnityEngine.GameObject caller)
+    {
+        NamedNPCProperty.PropertyController.SyncObject(this);
+        if (!caller.TryGetComponent<NeuralNPC>(out var npc) || !owners.Contains(npc.npcName)) return false;
+        isLocked = true;
+        return true;
+    }
     public void OnInteract(UnityEngine.GameObject caller)
     {
         NamedNPCProperty.PropertyDoors.BeforeOpen(this, caller);

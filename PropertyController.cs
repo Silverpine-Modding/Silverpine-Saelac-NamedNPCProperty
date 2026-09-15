@@ -28,6 +28,7 @@ internal static class PropertyController
     private static readonly List<Plot> generatedPlots = new();
     private static readonly HashSet<string> warnedNames = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, string> unmatchedZones = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> preservedZones = new(StringComparer.OrdinalIgnoreCase);
     private static int scannedTileCount;
     private static string lastRescan = "";
     private static GameObject? plotRoot;
@@ -46,6 +47,7 @@ internal static class PropertyController
         zoneComponents.Clear();
         warnedNames.Clear();
         unmatchedZones.Clear();
+        preservedZones.Clear();
         scannedTileCount = 0;
         lastRescan = "";
         world = null;
@@ -98,6 +100,7 @@ internal static class PropertyController
             var next = new Dictionary<Vector2Int, Area>();
             var registry = (Dictionary<Vector2Int, MapZone>)Registered.GetValue(null)!;
             unmatchedZones.Clear();
+            preservedZones.Clear();
             scannedTileCount = 0;
             foreach (var entry in registry)
             {
@@ -114,6 +117,13 @@ internal static class PropertyController
                             .Where(n => n.HasValue).Select(n => n!.Value).Distinct().OrderBy(n => (int)n).ToArray();
                         // Keep explicit transfers authoritative even when an NPC owner is absent.
                         area = new Area(PropertyNames.Normalize(rule.Name), PropertyNames.Normalize(label), owners, rule.PlayerOwned);
+                    }
+                    else if (VanillaProperties.Contains(label))
+                    {
+                        // Existing world labels do not authorize replacing native object
+                        // ownership. Explicit mappings/transfers above remain authoritative.
+                        preservedZones.Add(PropertyNames.Normalize(label));
+                        area = null;
                     }
                     else
                     {
@@ -231,6 +241,8 @@ internal static class PropertyController
         // mismatch or assign explicit owners instead of seeing a missing property.
         foreach (string zone in unmatchedZones.Keys)
             if (!result.ContainsKey(zone)) result[zone] = new PropertyRule { Name = zone };
+        foreach (string zone in preservedZones)
+            if (!result.ContainsKey(zone)) result[zone] = new PropertyRule { Name = zone };
         foreach (var rule in PropertyStore.Rules) result[rule.Name] = rule;
         return result.Values.OrderBy(r => r.Name).ToArray();
     }
@@ -244,6 +256,8 @@ internal static class PropertyController
     internal static string PropertyStatus(string name)
     {
         Refresh();
+        if (preservedZones.Contains(PropertyNames.Normalize(name)))
+            return "Vanilla property: the game's existing ownership and behavior are preserved. Apply owners or Transfer + rename tiles only to deliberately override them.";
         return unmatchedZones.TryGetValue(PropertyNames.Normalize(name), out var reason) ? reason : "";
     }
 
@@ -265,7 +279,7 @@ internal static class PropertyController
         }
         Dirty = true;
         Refresh();
-        string diagnostic = $"Scanned {scannedTileCount} named tiles; recovered {recovered} unregistered zone(s); {unmatchedZones.Count} unassigned zone name(s).";
+        string diagnostic = $"Scanned {scannedTileCount} named tiles; recovered {recovered} unregistered zone(s); {unmatchedZones.Count} unassigned zone name(s); {preservedZones.Count} vanilla zone name(s) preserved.";
         lastRescan = diagnostic;
         Plugin.Log.LogInfo(diagnostic);
         foreach (var zone in unmatchedZones) Plugin.Log.LogInfo($"Unassigned zone '{zone.Key}': {zone.Value}");

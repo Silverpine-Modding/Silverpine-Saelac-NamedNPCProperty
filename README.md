@@ -1,4 +1,4 @@
-# Named NPC Property 1.1.3
+# Named NPC Property 1.1.4
 
 [Download the latest release](https://github.com/Silverpine-Modding/Silverpine-Saelac-NamedNPCProperty/releases/latest)
 
@@ -53,6 +53,48 @@ character restrictions still apply.
 Ownership applies to the explicitly labeled tiles. Labeling one tile does not
 claim nearby unlabeled land. Irregular shapes and disconnected rooms are
 supported. Existing NPC plots remain in place when you add property.
+
+## Preserving vanilla properties
+
+Automatic ownership skips Silverpine 1.7.3's existing property names and their
+` - Subarea` labels. For example, `Gareth's Tavern - Common Room` retains its
+native public-door, furniture, bed, and building permissions. Gareth's private
+doors keep their original ownership and locking behavior. The plugin does not
+change native NPC functions or their routines.
+
+Protected names are `Abandoned Shed`, `Acacia's Den`, `Aldric's Store`,
+`Bathhouse`, `Celandine's and Oriana's Home`, `Dungeon`, `Gareth's Tavern`,
+`Guild Hall`, `Hayden's Bakery`, `Hayden's House`, `Jail`, `Orson's Hunting Cabin`,
+`Redmere House`, `Rosalyn's Shop`, and `Watchtower`. Matching normalizes case,
+whitespace, apostrophes, and dashes. Protection follows these names, including
+when another mod relocates a building.
+
+New names such as `Gareth - Garage`, `Gareth's Tavern Annex`, `Hayden - House`,
+and `Fish's abode` still assign ownership automatically. A new building using
+an existing protected name also keeps native behavior until explicitly mapped.
+Use a distinct name for a new building you want to manage independently.
+
+Preserved locations remain in **Detected properties**. Selecting one explains
+that its ownership is controlled by the game; an empty mod owner selection
+does not mean the underlying vanilla property is unowned. **Apply owners** or
+**Transfer + rename tiles** deliberately overrides preservation for matching
+tiles. These actions affect all tiles with that property name, including its
+subareas. Removing the explicit mapping restores native handling if the tiles
+still have their original protected names.
+
+### Repairing public doors affected by older versions
+
+Versions through 1.1.3 could assign public vanilla doors to the NPC named in the
+room label, allowing native routines to lock them. Their original owner lists
+were preserved during saving, but a resulting locked state could be saved.
+
+After updating and restarting, open **Inventory > Mods > Named NPC Property >
+Overview** and select **Unlock unowned vanilla doors**, then save. The button
+shows the current number of eligible doors. It unlocks active, locked doors
+with no owners and no item-key requirement in protected vanilla zones, excluding
+explicitly mapped properties. It leaves private, keyed, and managed custom
+doors alone. Lock states are not reset automatically: use the repair when you
+want those eligible doors unlocked, including any you intentionally left locked.
 
 ## Custom property names and multiple owners
 
@@ -127,7 +169,7 @@ ownership. Version 1.0.x mappings load in 1.1.x without acquiring player ownersh
 
 ## Keys, doors, beds, and building
 
-- Doors on named property receive all its NPC owners. The game's existing
+- Doors on managed named property receive all its NPC owners. The game's existing
   lock routines use that owner list. Managed door unlocking checks the current
   owners, including after a transfer; authorized players can open locked doors.
   The plugin does not impose a new lock schedule. Use the NPC's normal
@@ -220,7 +262,8 @@ when a tile inspector changes an initially unnamed zone's field directly.
 Rescanning registers these through the native `SetZoneName` method without
 replacing a different active zone already registered at the same position.
 
-The rescan report lists scanned tiles, recovered zones, and unassigned names.
+The rescan report lists scanned tiles, recovered zones, unassigned names, and
+vanilla zone names whose original behavior is preserved.
 **Detected properties** includes unmatched zone names so you can search for
 them, select one to see the matching problem, and assign an explicit owner.
 For example, `Fish's Abode` remains visible if Fish is missing or the name
@@ -285,7 +328,7 @@ dotnet build 'Plugin Development/NamedNPCProperty/Tests/NamedNPCProperty.Tests.c
 dotnet 'Plugin Development/NamedNPCProperty/Tests/bin/Release/net9.0/NamedNPCProperty.Tests.dll'
 ```
 
-The **228 automated checks** execute the actual ownership controller, name
+The **265 automated checks** execute the actual ownership controller, name
 matcher, transfer, door and sleepover handlers, mapping codec, and metadata store against
 a small simulated world. They cover owner/key changes, rollback, player rights,
 shared owners, version 1 save migration, and local knock boundaries. Sleepover
@@ -296,6 +339,10 @@ installed game and compiled plugin with Mono.Cecil to check patch targets,
 native invitation/key hooks, Modding Tools integration, and bootstrap lifecycle.
 They also cover floor-name validation, both Fish labels, recovery of missing
 zone registrations, unmatched-name diagnostics, and inactive/overlapping zones.
+Vanilla preservation checks cover public/private/rented doors, beds and furniture,
+new property additions, explicit transfers, mapping removal, and the scoped
+manual public-door repair. Native asset inspection confirms every distinct
+nonempty zone label in the installed game is covered by the protected names.
 These are automated regression/compatibility checks, not a live Unity playtest.
 
 Recommended in-game check: label a small property with a bed and door, assign two

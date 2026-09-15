@@ -12,6 +12,8 @@ public sealed class PropertyWindow : ModToolBehaviour
     private GUIStyle? panel, title, label, toggle, button, textField;
     private string summary = "";
     private float nextSummary;
+    private int repairableDoorCount;
+    private string repairMessage = "";
     private bool editing;
     private bool playerOwner;
     private string propertyName = "", search = "", message = "";
@@ -29,6 +31,7 @@ public sealed class PropertyWindow : ModToolBehaviour
             var window = root.AddComponent<PropertyWindow>();
             window.AttachSession(session);
             window.summary = PropertyController.Summary();
+            window.repairableDoorCount = PropertyDoors.RepairableVanillaDoors().Length;
         }
         catch (Exception ex)
         {
@@ -50,6 +53,7 @@ public sealed class PropertyWindow : ModToolBehaviour
         if (Time.unscaledTime < nextSummary) return;
         nextSummary = Time.unscaledTime + 2f;
         summary = PropertyController.Summary();
+        repairableDoorCount = PropertyDoors.RepairableVanillaDoors().Length;
     }
 
     private void OnGUI()
@@ -101,7 +105,17 @@ public sealed class PropertyWindow : ModToolBehaviour
         if (GUILayout.Button("Rescan named tiles", button!, GUILayout.Height(52)))
         {
             summary = PropertyController.Rescan();
+            repairableDoorCount = PropertyDoors.RepairableVanillaDoors().Length;
         }
+        GUILayout.Space(14);
+        GUILayout.Label("Vanilla properties retain their existing ownership. Earlier mod versions could cause public doors to become locked. The repair below unlocks only ownerless, keyless doors in preserved vanilla zones; use it if those doors were affected.", label!);
+        if (GUILayout.Button($"Unlock unowned vanilla doors ({repairableDoorCount})", button!, GUILayout.Height(52)))
+        {
+            int count = PropertyDoors.RepairVanillaDoors();
+            repairableDoorCount = PropertyDoors.RepairableVanillaDoors().Length;
+            repairMessage = $"Unlocked {count} doors. Save your game to keep the repair.";
+        }
+        if (repairMessage.Length > 0) GUILayout.Label(repairMessage, label!);
         GUILayout.Space(18);
         GUILayout.Label(summary, label!);
         GUILayout.EndScrollView();
