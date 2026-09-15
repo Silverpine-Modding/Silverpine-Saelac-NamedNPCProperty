@@ -1,0 +1,290 @@
+# Named NPC Property 1.1.2
+
+[Download the latest release](https://github.com/Silverpine-Modding/Silverpine-Saelac-NamedNPCProperty/releases/latest)
+
+BepInEx plugin for Silverpine 1.7.3. Assign NPC property using tile zone names,
+or create a custom property name and select multiple owners through Modding Tools.
+Transfer property by replacing the owner name on its tiles, with immediate
+updates to NPC or player access. Custom doors support local zone-based knocking.
+Overnight invitations from any co-owner cover the shared property's beds.
+
+## Requirements and installation
+
+- Silverpine 1.7.3 and BepInEx 5.
+- [Modding Tools 1.10.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases). Built against 1.10.2.
+- Close Silverpine and extract the release ZIP's `NamedNPCProperty` folder into
+  `BepInEx/plugins/`. Alternatively, place the standalone `NamedNPCProperty.dll`
+  and this README in `BepInEx/plugins/NamedNPCProperty/`.
+- Start or restart Silverpine. Install only one copy of the plugin DLL.
+
+## Automatic ownership
+
+Set the **map-zone name of each property tile**, including tiles underneath
+doors, walls, beds, and furniture. Examples:
+
+| Tile zone name | Owner |
+| --- | --- |
+| `Hayden - Garage` | Hayden |
+| `Mara Vell - House` | Mara Vell |
+| `Mara Vell - Garden` | Mara Vell |
+| `Mara Vell - House - Bedroom` | Mara Vell |
+| `Hayden's shop - Front` | Hayden |
+| `Mara Vell's tavern - Comon` | Mara Vell |
+| `James' Forge - Yard` | James |
+| `Hayden's Odd Little Place - Back Corner` | Hayden |
+
+Any nonempty property label after `NPC Name - `, `NPC Name's `, or `NPC Name' `
+works, including shops, taverns, garages, and any other wording. The player's
+character name also works, such as `Rowan - Workshop`. Room labels
+after a dash are unrestricted: `Comon` works exactly as written; there is no
+room-name dictionary or spelling requirement. NPC names must match a
+loaded NPC's complete display name. Matching ignores capitalization, repeated
+whitespace, curly apostrophes, and en/em dashes. Partial or duplicate NPC names
+are not guessed. Bare `Hayden's` without any following text does not match.
+
+Ownership applies to the explicitly labeled tiles. Labeling one tile does not
+claim nearby unlabeled land. Irregular shapes and disconnected rooms are
+supported. Existing NPC plots remain in place when you add property.
+
+## Custom property names and multiple owners
+
+1. Load your world and open **Inventory > Mods > Named NPC Property**.
+2. Select **Property names and owners**, then **New mapping**.
+3. Enter a tile name such as `Redmere Family House`. **Use current property**
+   selects the property underneath the player, or copies an unmanaged tile's name.
+4. Check every NPC who should own the property, optionally including **Player**.
+   The text field above the
+   checkboxes filters the NPC list.
+5. Select **Apply owners**, then save your game.
+
+Give the property's tiles that zone name using your tile editor. **Apply owners**
+sets the matching rule while keeping existing tile names. Subareas such as
+`Redmere Family House - Kitchen` inherit the mapping. A more specific mapping
+such as `Redmere Family House - Guest Wing` can have different owners.
+
+Explicit mappings take priority over automatic name matching. Select an existing
+mapping to edit its name or owners. **Remove mapping** restores automatic
+matching for those tiles. Changing a mapping's name releases its old name;
+rename the tiles as well if you want them to keep matching.
+
+The **Search** field under **Detected properties** filters the property list as
+you type. It matches partial property names without regard to capitalization;
+**Clear** restores the complete list. This filter is separate from NPC search
+and the editable property tile name.
+
+Mappings are stored **inside the current world's save**, using an invisible
+data prefab registered through Modding Tools. They do not apply to unrelated
+saves. NPC tags are saved by full display name; if an NPC is renamed, update
+their tag. Missing or ambiguous NPC names do not acquire ownership. Save the
+game after editing mappings. Automatic `NPC Name - Property` rules need no
+additional mapping data.
+
+## Transfer property by renaming its tiles
+
+1. Open **Inventory > Mods > Named NPC Property > Property names and owners**.
+2. Select the property in **Detected properties**, or stand on it and choose
+   **Use current property**.
+3. Uncheck the old owners and select exactly one NPC or **Player**.
+4. Select **Transfer + rename tiles**, then save your game.
+
+The transfer replaces the owner portion of every matching tile name, including
+its named subareas, and updates door, bed, furniture, and building permissions:
+
+| Before | Recipient | After |
+| --- | --- | --- |
+| `Hayden - Garage` | Mara Vell | `Mara Vell - Garage` |
+| `Hayden's tavern - Front` | Mara Vell | `Mara Vell's tavern - Front` |
+| `Hayden's tavern - Comon` | Player named Rowan | `Rowan's tavern - Comon` |
+| `Family House - Kitchen` | Hayden | `Hayden - Family House - Kitchen` |
+
+Property and room wording is preserved; typographic apostrophes, dashes, and
+whitespace are normalized. A property without an owner prefix gains one.
+`Hayden - House` and `Hayden - Garage` are separate properties. Transferring a
+parent property includes its ` - Subarea` tiles and replaces their old owner
+overrides. All loaded tiles matching that property name are included; use
+distinct property names for buildings you want to transfer independently.
+
+The destination cannot already belong to another named property. A failed
+rename restores the original tile names and owner mappings. Player ownership
+grants building, sleep, and door access immediately without needing a key.
+After an NPC transfer, only the current owners' keys or access grants apply.
+Native door-specific item keys and the bed's ordinary invitation/relationship
+rules still work. Doors keep their current open/locked state during transfer;
+an authorized owner can unlock them when opening them.
+
+Transfers save an authoritative owner mapping along with the renamed tiles.
+You can also transfer automatically named tiles manually by replacing their
+owner prefix in your tile editor. **Apply owners** remains available for shared
+ownership. Version 1.0.x mappings load in 1.1.x without acquiring player ownership.
+
+## Keys, doors, beds, and building
+
+- Doors on named property receive all its NPC owners. The game's existing
+  lock routines use that owner list. Managed door unlocking checks the current
+  owners, including after a transfer; authorized players can open locked doors.
+  The plugin does not impose a new lock schedule. Use the NPC's normal
+  lock/unlock routine arguments to control when doors are locked.
+- Custom NPCs with any named property become eligible for the **existing
+  key-giving event at relationship 80**, checked at the beginning of each
+  in-game day. The NPC must subsequently reach the player and start the event.
+  Another pending event is not overwritten, and an active key offer is not
+  duplicated. Each custom co-owner can give their own key.
+- A key belongs to its NPC and opens their property's doors. A previously
+  gifted key also covers property assigned to that NPC later.
+- Keys retain the native name **`House Key (NPC full display name)`**, such as
+  `House Key (Mara Vell)`. One NPC's key covers all property currently assigned
+  to that NPC, regardless of whether its label says House, Shop, or Garage.
+- A gift/unlock flag grants lasting property access, matching the game's
+  saved unlock behavior. Holding a matching key also grants access while held.
+- **Any co-owner's key** grants access to shared property. It does not grant
+  access to another co-owner's separate properties.
+- Property access enables the native building/deconstruction checks, furniture
+  pickup, and bed use. Ordinary requirements such as roof coverage, tools,
+  materials, temperature, and tiredness still apply. Mods that independently
+  bypass building restrictions retain their own behavior.
+- The native `Bed` component has one owner field. A current owner in the group
+  is retained, otherwise one group member fills that field. The plugin checks
+  **all** tile owners for key-based sleep permission. Overnight invitations also
+  recognize every co-owner, as described below. Native relationship-based bed
+  permission continues to use the bed's internal owner field.
+- Existing NPC functions, routines, and the key-giving implementation are not
+  patched or replaced. The plugin adds ownership data and hooks property/object
+  permission checks. The original game DLL is not edited.
+
+## Overnight invitations on shared property
+
+When an NPC grants the native **sleepover invitation**, every existing active bed
+on tiles owned or co-owned by that NPC receives **24 in-game hours** of sleep
+permission. The bed's single internal owner field does not restrict which
+co-owner can invite you. This covers all their named properties and rooms;
+it does not use the door-knocking zone or hearing-distance restrictions.
+
+An invitation excludes tiles assigned solely to another NPC, including a more
+specific room override or property transferred away before the invitation.
+It grants temporary sleep permission; keys, door locks, building permissions,
+and property ownership stay as they were. Roof coverage and the game's other
+ordinary sleep requirements still apply.
+
+The plugin observes the exact confirmation emitted by Silverpine 1.7.3's native
+`offer_sleepover` action through `UpperNotificationUI.OneOff`. It then sets the
+eligible beds' existing `remainingFreeForUseHours` timer. The native NPC function
+is neither patched nor replaced. Ordinary conversation wording does not create
+permission, and ambiguous NPC confirmation names are not guessed.
+
+The native bed timer handles hourly expiry and save/load. Rescanning ownership
+does not renew it. The extension preserves any longer existing allowance on a
+shared bed; the original function retains its own behavior for beds assigned
+directly to the inviting NPC. Beds added after an invitation need a later
+invitation or the usual ownership/key access.
+
+## Local door knocking
+
+For a locked door on managed property, the native **Knock on the Door** and
+**Bang on the Door** choices can call a current owner. The NPC must occupy the
+door's **exact zone name**, within the same connected group of labeled tiles.
+Tiles connect through their four cardinal neighbors. Matching the owner or
+parent property alone does not qualify an NPC in another zone or building.
+
+- A normal knock reaches owners up to **12 tiles** away and skips sleeping NPCs.
+- Banging reaches up to **24 tiles** and can call a sleeping owner.
+- Distance is horizontal plus vertical tile distance. Even a very large
+  connected zone cannot call an owner beyond that range.
+- Different zones never answer each other's doors. For example, an NPC in
+  `Hayden's tavern - Comon` will not answer a door labeled
+  `Hayden's tavern - Front`. Label the door and the intended answering area with
+  the same full zone name when you want them to work together.
+- Disconnected areas with identical names cannot answer each other's knocks.
+- The player must remain beside the door when selecting a dialog action.
+
+An eligible owner receives the game's existing `RoutineArgument_AnswerDoor`
+routine, sounds, and memory. Repeated knocks do not restart a local answer
+routine. A distant NPC's answer routine cannot suppress a knock here. NPCs
+still need a usable path to reach the player; knocking does not teleport them
+or change their regular schedules. Doors outside managed property use the
+original game behavior.
+
+## Refresh, configuration, and persistence
+
+The overview shows detected owners, tile/door/bed counts, and individual key
+access. **Rescan named tiles** forces a refresh. Normal scans run every two
+seconds and after zone changes/load; doors and beds synchronize before use.
+
+Main-menu settings are also available at **Modding Tools > Named NPC Property**.
+The configuration file is generated at:
+
+`BepInEx/config/Saelac.Silverpine.NamedNPCProperty.cfg`
+
+- `General.Enabled`: defaults to `true`.
+- `General.CustomNPCKeyOffers`: defaults to `true`; changes only the plugin's
+  extra eligibility checks for custom NPCs.
+
+Derived door, bed, and furniture ownership is temporarily restored to its
+original value during serialization, then reapplied. It is reconstructed from
+zone labels/mappings on load, so renaming a property or removing a mapping does
+not leave stale ownership baked into the affected objects. Saved native key
+gifts and plot unlocks keep their normal persistence.
+
+Keep this plugin installed when using saves containing custom owner mappings.
+If it is absent, the game's normal missing-prefab handling skips the metadata;
+Modding Tools provides its documented missing-prefab recovery behavior.
+
+## Modding Tools lifecycle
+
+This plugin follows the [Modding Tools lifecycle documentation](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/blob/main/SILVERPINE_PLUGIN_LIFETIME.md):
+
+- Harmony patches, static load hooks, menu registrations, and the serialized
+  prefab registration are installed in `Awake` and remain for the process.
+- The BepInEx plugin's bootstrap `OnDestroy` only logs. It does not unpatch,
+  unregister, remove callbacks, or discard runtime property state.
+- Temporary UI windows derive from `ModToolBehaviour`, attach their supplied
+  `ModToolSession`, and release it when closed. Framework close/disable/destroy
+  handling is inherited.
+- Only the current world's generated plot objects and ownership snapshots are
+  reset for save changes. The data component clears only its own instance
+  reference when destroyed; its registered template stays registered.
+- Persistence uses `SerializablePrefabs.Register` with template save exclusion,
+  restored-instance activation, and an owner-specific restore callback.
+
+## Build and checks
+
+Clone this repository into `Plugin Development/NamedNPCProperty` beneath your
+Silverpine installation. The plugin references the installed game, BepInEx,
+and Modding Tools assemblies. Use a .NET 9 SDK for the checks.
+
+The test project also compiles the unmodified native `NPCFunction_OfferBed.cs`
+from your local AssetRipper script export at
+`export/AssetRipper_export_20260722_191903/Scripts/Assembly-CSharp/` beneath the
+game root. Adjust that reference in `Tests/NamedNPCProperty.Tests.csproj` if
+your own export uses a different directory. Game assemblies and exported game
+source are not distributed in this repository or release.
+
+From the game installation directory:
+
+```powershell
+dotnet build 'Plugin Development/NamedNPCProperty/NamedNPCProperty.csproj' -c Release
+dotnet build 'Plugin Development/NamedNPCProperty/Tests/NamedNPCProperty.Tests.csproj' -c Release
+dotnet 'Plugin Development/NamedNPCProperty/Tests/bin/Release/net9.0/NamedNPCProperty.Tests.dll'
+```
+
+The **199 automated checks** execute the actual ownership controller, name
+matcher, transfer, door and sleepover handlers, mapping codec, and metadata store against
+a small simulated world. They cover owner/key changes, rollback, player rights,
+shared owners, version 1 save migration, and local knock boundaries. Sleepover
+tests run the unmodified exported native `NPCFunction_OfferBed` action with the
+notification hook connected, including secondary co-owners and permission
+boundaries. They inspect the
+installed game and compiled plugin with Mono.Cecil to check patch targets,
+native invitation/key hooks, Modding Tools integration, and bootstrap lifecycle.
+These are automated regression/compatibility checks, not a live Unity playtest.
+
+Recommended in-game check: label a small property with a bed and door, assign two
+owners, confirm protection before receiving either key, receive a key at the
+next eligible day, then test door unlocking, building, sleep, save/load, and
+transferring it to another NPC and the player. Check that nearby owners answer
+within the door's exact zone and that owners elsewhere do not. Have a co-owner
+offer a sleepover before receiving a key; verify every shared bed works, the
+allowance survives save/load, and it expires without granting building or door access.
+
+## Credits
+
+Created by **Saelac and ChatGPT**.

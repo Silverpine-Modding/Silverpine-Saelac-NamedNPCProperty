@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NoWarn>CS0649;CS0067;CS1998</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\PropertyNames.cs" Link="PropertyNames.cs" />
+    <Compile Include="..\PropertyController.cs" Link="PropertyController.cs" />
+    <Compile Include="..\PropertyRule.cs" Link="PropertyRule.cs" />
+    <Compile Include="..\PropertyStore.cs" Link="PropertyStore.cs" />
+    <Compile Include="..\PropertyDoors.cs" Link="PropertyDoors.cs" />
+    <Compile Include="..\PropertySleepovers.cs" Link="PropertySleepovers.cs" />
+    <!-- Execute the unmodified exported native sleepover action against the simulated world. -->
+    <Compile Include="..\..\..\export\AssetRipper_export_20260722_191903\Scripts\Assembly-CSharp\NPCFunction_OfferBed.cs" Link="Native\NPCFunction_OfferBed.cs" />
+    <Reference Include="Mono.Cecil"><HintPath>..\..\..\BepInEx\core\Mono.Cecil.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>
