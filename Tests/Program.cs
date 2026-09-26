@@ -566,6 +566,34 @@ PropertyStore.DeleteRule(restoredTavern);
 Check(publicDoor.owners.Count == 0 && privateDoor.owners.SequenceEqual(new[] { NPCName.Gareth }) && nativeGuestBed.owner == NPCName.None,
     "removing the transfer mapping restores the original distinct vanilla object owners");
 
+PropertyRectangleChecks.Run(Check);
+for (int y = 600; y < 603; y++)
+    for (int x = 600; x < 604; x++) MapZone.Set(x, y, x < 602 ? "Fish - Compact House - Front" : "Fish - Compact House - Back");
+Refresh();
+var compactPlots = Plot.allPlots.Where(p => p.bounds.xMin >= 600 && p.bounds.xMin < 604 && p.bounds.yMin >= 600 && p.bounds.yMin < 603).ToArray();
+Check(compactPlots.Length == 1 && compactPlots[0].bounds.xMax == 604 && compactPlots[0].bounds.yMax == 603 && compactPlots[0].owners.SequenceEqual(new[] { NPCName.Custom3 }),
+    "controller merges same-owner rows and room labels into one property rectangle");
+MapZone.Set(601, 601, "Outside"); Refresh();
+Check(!Plot.allPlots.Any(p => p.bounds.Contains(new Vector3Int(601, 601, 0))) && PropertyController.TryOwner(new(602, 601), out var compactOwner) && compactOwner == NPCName.Custom3,
+    "removing an interior property tile rebuilds boxes around the unowned hole");
+MapZone.Set(601, 601, "Fish - Compact House - Front"); Refresh();
+Check(Plot.allPlots.Count(p => p.bounds.xMin >= 600 && p.bounds.xMin < 604 && p.bounds.yMin >= 600 && p.bounds.yMin < 603) == 1,
+    "filling the hole compacts the property back to one rectangle");
+PropertyStore.SaveRule("Compact solo", new[] { "Fish" });
+PropertyStore.SaveRule("Compact shared", new[] { "Fish", "Other" });
+PropertyStore.SaveRule("Compact player", new[] { "Fish" }, playerOwned: true);
+for (int y = 600; y < 602; y++)
+    for (int x = 610; x < 616; x++) MapZone.Set(x, y, x < 612 ? "Compact solo" : x < 614 ? "Compact shared" : "Compact player");
+Refresh();
+var distinctAccessPlots = Plot.allPlots.Where(p => p.bounds.xMin >= 610 && p.bounds.xMin < 616 && p.bounds.yMin >= 600 && p.bounds.yMin < 602).ToArray();
+Check(distinctAccessPlots.Length == 3 && distinctAccessPlots.All(p => p.bounds.xMax - p.bounds.xMin == 2 && p.bounds.yMax - p.bounds.yMin == 2),
+    "adjacent solo, co-owned, and player-shared properties compact separately");
+Check(distinctAccessPlots.Single(p => p.bounds.xMin == 612).owners.ToHashSet().SetEquals(new[] { NPCName.Custom2, NPCName.Custom3 }) &&
+    !PropertyController.PlayerOwns(new(610, 600)) && PropertyController.PlayerOwns(new(614, 600)),
+    "compaction preserves the complete owner set and player-access boundary");
+Check(Plot.allPlots.Contains(oldPlot) && oldPlot.bounds.xMin == -5 && oldPlot.bounds.xMax == -3 && oldPlot.bounds.yMin == -5 && oldPlot.bounds.yMax == -3,
+    "compacting generated plots never rewrites a native plot's bounds");
+
 // Verify compatibility against the installed game's metadata; no Unity process is launched.
 string root = Directory.GetCurrentDirectory();
 using var native = AssemblyDefinition.ReadAssembly(Path.Combine(root, "Silverpine_Data", "Managed", "Assembly-CSharp.dll"));

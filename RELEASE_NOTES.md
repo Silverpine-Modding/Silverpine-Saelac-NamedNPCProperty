@@ -1,9 +1,22 @@
-# Named NPC Property 1.1.4
+# Named NPC Property 1.1.5
 
 Assign custom buildings to NPCs through tile names, share property between
 co-owners, and transfer buildings to another NPC or the player.
 
-## Changes in 1.1.4
+## Changes in 1.1.5
+
+- Compact owned tiles into larger rectangular plot boxes, reducing repeated
+  owner labels and horizontal lines in the property overlay.
+- Choose a compact layout independently for each connected ownership area by
+  comparing horizontal and vertical packing. Prefer fewer boxes and larger
+  rectangles when counts match. A filled building uses one box; a stepped test
+  building matching the reported shape uses two boxes instead of eight strips.
+- Preserve exact tile coverage, including courtyards, gaps, disconnected buildings,
+  co-owner boundaries, and player-access boundaries. No bounding box claims extra land.
+- Keep room-based knocking, transfers, native property protection, and NPC functions
+  unchanged. Existing saves regenerate compact boxes after a game restart.
+
+## Vanilla protection retained from 1.1.4
 
 - Automatic ownership preserves Silverpine's existing property names and their
   subareas. Public doors in places such as Gareth's tavern retain their original
@@ -47,7 +60,7 @@ use a distinct name when it should be managed separately from the vanilla buildi
 Requires Silverpine 1.7.3, BepInEx 5, and
 [Modding Tools 1.10.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases).
 
-Close the game and extract `NamedNPCProperty-1.1.4.zip` into `BepInEx/plugins/`.
+Close the game and extract `NamedNPCProperty-1.1.5.zip` into `BepInEx/plugins/`.
 The archive contains the `NamedNPCProperty` folder with the DLL and README.
 Alternatively, put the standalone `NamedNPCProperty.dll` into
 `BepInEx/plugins/NamedNPCProperty/`. Keep one installed copy and restart the game.
@@ -56,7 +69,7 @@ Open **Inventory > Mods > Named NPC Property** to manage owners and transfers.
 Save the game after changing property mappings or transferring a building.
 Modding Tools is a separate dependency; game assemblies and player data are not included.
 
-If public doors were affected by an earlier version, restart with 1.1.4, select
+If public doors were affected by an earlier version, restart with this update, select
 **Overview > Unlock unowned vanilla doors**, and save. The button shows the number
 of eligible doors. It also unlocks any intentionally locked doors meeting those
 criteria; it never runs automatically.
@@ -64,13 +77,15 @@ criteria; it never runs automatically.
 ## Validation
 
 - Release build completed with zero warnings and errors.
-- All 265 automated controller, native-action, and installed-assembly checks passed.
+- All 287 automated controller, native-action, and installed-assembly checks passed.
+- Rectangle coverage verified across all 512 three-by-three tile arrangements,
+  150 irregular properties, disconnected buildings, and a 10,000-tile rectangle.
 - Inspected 6,729 native zone components; all 28 distinct nonempty vanilla zone
   names are covered by the protection rules, including the tavern's 148 zone tiles.
 - Live Unity gameplay and rendering still need in-game testing.
 
 ## SHA-256
 
-`NamedNPCProperty.dll`: `19F6426AA37BA9E8B6E0BC9227911205976CED9C1B9693197D12C4E12CFBCE37`
+`NamedNPCProperty.dll`: `A7B162DA6B53F42AB2C582593682BD895518A6D592CB9EC050EE710E938BB3E0`
 
 Created by **Saelac and ChatGPT**.

@@ -1,4 +1,4 @@
-# Named NPC Property 1.1.4
+# Named NPC Property 1.1.5
 
 [Download the latest release](https://github.com/Silverpine-Modding/Silverpine-Saelac-NamedNPCProperty/releases/latest)
 
@@ -53,6 +53,23 @@ character restrictions still apply.
 Ownership applies to the explicitly labeled tiles. Labeling one tile does not
 claim nearby unlabeled land. Irregular shapes and disconnected rooms are
 supported. Existing NPC plots remain in place when you add property.
+
+### Compact property boxes
+
+Owned tiles generate larger rectangular plot boxes, reducing repeated owner
+labels in the property overlay. A filled rectangular building needs one box;
+a stepped building can use a few large boxes instead of one strip per floor row.
+
+Each connected group of tiles with the same owners and player access is packed
+independently. The plugin compares horizontal and vertical layouts, keeps the
+one with fewer boxes, and favors larger boxes when the counts match. Every box
+covers only actual owned tiles: courtyards, gaps, and neighboring owners stay
+outside it. Complex outlines still require multiple rectangles.
+
+Room labels can share a compact plot box when their owners match. Door knocking
+continues to use the exact connected room zone, and transfers and permissions
+continue to use individual tiles. Vanilla plots keep their original bounds.
+Existing saves rebuild these boxes automatically after restarting with the update.
 
 ## Preserving vanilla properties
 
@@ -328,7 +345,7 @@ dotnet build 'Plugin Development/NamedNPCProperty/Tests/NamedNPCProperty.Tests.c
 dotnet 'Plugin Development/NamedNPCProperty/Tests/bin/Release/net9.0/NamedNPCProperty.Tests.dll'
 ```
 
-The **265 automated checks** execute the actual ownership controller, name
+The **287 automated checks** execute the actual ownership controller, name
 matcher, transfer, door and sleepover handlers, mapping codec, and metadata store against
 a small simulated world. They cover owner/key changes, rollback, player rights,
 shared owners, version 1 save migration, and local knock boundaries. Sleepover
@@ -343,6 +360,9 @@ Vanilla preservation checks cover public/private/rented doors, beds and furnitur
 new property additions, explicit transfers, mapping removal, and the scoped
 manual public-door repair. Native asset inspection confirms every distinct
 nonempty zone label in the installed game is covered by the protected names.
+Rectangle checks include all 512 three-by-three tile arrangements, 150 irregular
+properties, courtyards, disconnected buildings, a 10,000-tile rectangle, stable
+layouts across registration orders, and owner/player-access boundaries.
 These are automated regression/compatibility checks, not a live Unity playtest.
 
 Recommended in-game check: label a small property with a bed and door, assign two

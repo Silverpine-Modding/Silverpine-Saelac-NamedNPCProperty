@@ -168,23 +168,20 @@ internal static class PropertyController
         if (tiles.Count == 0) return;
         plotRoot = new GameObject("NamedNPCProperty.RuntimePlots") { hideFlags = HideFlags.DontSave };
         plotRoot.transform.SetParent(world!.transform, false);
-        // One exact horizontal run per plot; never include gaps or a neighbor's tiles.
-        foreach (var row in tiles.GroupBy(kv => (owners: string.Join("_", kv.Value.Owners.Select(n => (int)n)), player: kv.Value.PlayerOwned, y: kv.Key.y)))
+        // Compact boxes share the same owner set and player access. Room names
+        // remain in the tile data used for local knocks and property transfers.
+        foreach (var group in tiles.GroupBy(kv => (owners: string.Join("_", kv.Value.Owners.Select(n => (int)n)), player: kv.Value.PlayerOwned)))
         {
-            int[] xs = row.Select(kv => kv.Key.x).OrderBy(x => x).ToArray();
-            int start = xs[0], end = start;
-            for (int i = 1; i <= xs.Length; i++)
+            foreach (var bounds in PropertyRectangles.Build(group.Select(kv => kv.Key)))
             {
-                if (i < xs.Length && xs[i] == end + 1) { end = xs[i]; continue; }
-                var go = new GameObject($"Property.{row.Key.owners}.{start}.{row.Key.y}");
+                var go = new GameObject($"Property.{group.Key.owners}.{bounds.xMin}.{bounds.yMin}");
                 go.transform.SetParent(plotRoot.transform, false);
                 var plot = go.AddComponent<Plot>();
                 // NPCName.None is the native shed owner; do not grant the entire shed when
                 // the player receives some other property. Player rights use the tile query.
-                plot.owners = row.First().Value.Owners.ToList();
-                plot.bounds = new BoundsInt(start, row.Key.y, 0, end - start + 1, 1, 1);
+                plot.owners = group.First().Value.Owners.ToList();
+                plot.bounds = bounds;
                 generatedPlots.Add(plot);
-                if (i < xs.Length) start = end = xs[i];
             }
         }
     }
