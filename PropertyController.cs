@@ -66,6 +66,7 @@ internal static class PropertyController
 
     internal static void AfterLoad()
     {
+        GlobalProperties.ReloadSafely();
         Dirty = true;
         Refresh();
     }
@@ -110,7 +111,7 @@ internal static class PropertyController
                 scannedTileCount++;
                 if (!resolved.TryGetValue(label, out var area))
                 {
-                    PropertyRule? rule = PropertyRule.Match(PropertyStore.Rules, label);
+                    PropertyRule? rule = PropertyStore.Match(label);
                     if (rule != null)
                     {
                         var owners = rule.Owners.Select(n => npcNames.TryFindNPC(n, out int id) ? (NPCName?)id : null)
@@ -240,8 +241,10 @@ internal static class PropertyController
             if (!result.ContainsKey(zone)) result[zone] = new PropertyRule { Name = zone };
         foreach (string zone in preservedZones)
             if (!result.ContainsKey(zone)) result[zone] = new PropertyRule { Name = zone };
-        foreach (var rule in PropertyStore.Rules) result[rule.Name] = rule;
-        return result.Values.OrderBy(r => r.Name).ToArray();
+        foreach (var rule in PropertyStore.AllRules) result[rule.Name] = rule;
+        return result.Values.Select(r => PropertyStore.Match(r.Name) is { } effective
+            ? new PropertyRule { Name = r.Name, Owners = effective.Owners.ToList(), PlayerOwned = effective.PlayerOwned } : r)
+            .OrderBy(r => r.Name).ToArray();
     }
 
     internal static string PropertyNameAt(Vector2Int position)
@@ -302,11 +305,11 @@ internal static class PropertyController
             .Select(z => (zone: z, name: z.zoneName)).ToArray();
         if (source.Length == 0 || moving.Length == 0) throw new ArgumentException("No loaded tiles match that property name.");
         var knownOwners = NeuralNPC.neuralNPCs.Values.Where(n => n != null).Select(n => n.GetFinalName())
-            .Concat(PropertyStore.Rules.SelectMany(r => r.Owners)).Append(Player.Instance.playerName);
+            .Concat(PropertyStore.AllRules.SelectMany(r => r.Owners)).Append(Player.Instance.playerName);
         string destination = PropertyNames.RenameForOwner(source, target, knownOwners);
         if (!destination.Equals(source, StringComparison.OrdinalIgnoreCase) &&
             (registry.Values.Any(z => z != null && z.gameObject.activeInHierarchy && !Belongs(z.zoneName, source) && Belongs(z.zoneName, destination)) ||
-             PropertyStore.Rules.Any(r => !Belongs(r.Name, source) && Belongs(r.Name, destination))))
+             PropertyStore.AllRules.Any(r => !Belongs(r.Name, source) && Belongs(r.Name, destination))))
             throw new InvalidOperationException("The new property name is already used. Give this property a distinct name first.");
         var beforeRules = PropertyStore.Rules.ToArray();
         try

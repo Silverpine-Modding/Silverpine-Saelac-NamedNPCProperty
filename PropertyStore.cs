@@ -16,6 +16,9 @@ public sealed class PropertyStore : MonoBehaviour, ISerializableMonoBehavior
     private static PropertyStore? instance;
     private List<PropertyRule> rules = new();
     internal static IReadOnlyList<PropertyRule> Rules => instance != null ? instance.rules : Array.Empty<PropertyRule>();
+    internal static IEnumerable<PropertyRule> AllRules => GlobalProperties.Rules.Concat(Rules);
+    // A save-specific parent also overrides more specific global room rules.
+    internal static PropertyRule? Match(string label) => PropertyRule.Match(Rules, label) ?? PropertyRule.Match(GlobalProperties.Rules, label);
 
     internal static void Register()
     {

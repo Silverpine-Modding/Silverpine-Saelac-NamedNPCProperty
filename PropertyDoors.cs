@@ -19,7 +19,7 @@ internal static class PropertyDoors
         {
             if (door == null || !door.gameObject.activeInHierarchy || !door.isLocked || door.owners == null || door.owners.Count != 0) return false;
             string label = MapZone.GetPositionZoneName(door.transform.GetVector2IntPosition());
-            return VanillaProperties.Contains(label) && PropertyRule.Match(PropertyStore.Rules, label) == null &&
+            return VanillaProperties.Contains(label) && PropertyStore.Match(label) == null &&
                 string.IsNullOrEmpty(KeyItem.GetValue(door) as string);
         }).ToArray();
     }

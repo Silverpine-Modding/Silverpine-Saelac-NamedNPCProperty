@@ -15,6 +15,7 @@ public sealed class PropertyWindow : ModToolBehaviour
     private int repairableDoorCount;
     private string repairMessage = "";
     private bool editing;
+    private bool editingGlobal;
     private bool playerOwner;
     private string propertyName = "", search = "", message = "";
     private string propertySearch = "";
@@ -117,6 +118,10 @@ public sealed class PropertyWindow : ModToolBehaviour
         }
         if (repairMessage.Length > 0) GUILayout.Label(repairMessage, label!);
         GUILayout.Space(18);
+        if (GUILayout.Button("Reload global mappings from JSON", button!, GUILayout.Height(52)))
+            GlobalProperties.ReloadSafely();
+        GUILayout.Label(GlobalProperties.Status, label!);
+        GUILayout.Space(18);
         GUILayout.Label(summary, label!);
         GUILayout.EndScrollView();
     }
@@ -129,7 +134,13 @@ public sealed class PropertyWindow : ModToolBehaviour
             GUILayout.FlexibleSpace();
             return;
         }
-        GUILayout.Label("Select a property and its owners. Transfer + rename tiles gives it to one recipient and replaces the owner name on its tiles, including named subareas. Apply owners saves shared ownership.", label!);
+        GUILayout.BeginHorizontal();
+        if (GUILayout.Button(editingGlobal ? "This save" : "This save (selected)", button!, GUILayout.Height(48))) SetScope(false);
+        if (GUILayout.Button(editingGlobal ? "Global: all saves (selected)" : "Global: all saves", button!, GUILayout.Height(48))) SetScope(true);
+        GUILayout.EndHorizontal();
+        GUILayout.Label(editingGlobal
+            ? "Global mappings apply in every save with matching NPC names. Save-specific mappings take priority, including over global subareas."
+            : "Changes apply to this world. Transfer + rename tiles gives a property to one recipient. Apply owners supports shared ownership.", label!);
         GUILayout.Space(12);
         GUILayout.BeginHorizontal();
         GUILayout.BeginVertical(GUILayout.Width(350));
@@ -151,14 +162,7 @@ public sealed class PropertyWindow : ModToolBehaviour
             .Where(r => propertyQuery.Length == 0 || r.Name.IndexOf(propertyQuery, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
         if (visibleProperties.Length == 0) GUILayout.Label("No properties match this search.", label!);
         foreach (var rule in visibleProperties)
-            if (GUILayout.Button(rule.Name, button!, GUILayout.MinHeight(48)))
-            {
-                previousName = propertyName = rule.Name;
-                selectedOwners.Clear();
-                selectedOwners.UnionWith(rule.Owners);
-                playerOwner = rule.PlayerOwned;
-                message = PropertyController.PropertyStatus(rule.Name);
-            }
+            if (GUILayout.Button(rule.Name, button!, GUILayout.MinHeight(48))) SelectProperty(rule.Name);
         GUILayout.EndScrollView();
         GUILayout.EndVertical();
         GUILayout.Space(22);
@@ -166,17 +170,10 @@ public sealed class PropertyWindow : ModToolBehaviour
         GUILayout.Label("Property tile name", label!);
         propertyName = GUILayout.TextField(propertyName, 200, textField!, GUILayout.Height(44));
         if (GUILayout.Button("Use current property", button!, GUILayout.Height(44)))
-        {
-            previousName = propertyName = PropertyController.PropertyNameAt(Player.Instance.transform.GetVector2IntPosition());
-            var current = PropertyController.KnownProperties().FirstOrDefault(r => r.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase));
-            selectedOwners.Clear();
-            if (current != null) selectedOwners.UnionWith(current.Owners);
-            playerOwner = current?.PlayerOwned ?? false;
-            message = PropertyController.PropertyStatus(propertyName);
-        }
+            SelectProperty(PropertyController.PropertyNameAt(Player.Instance.transform.GetVector2IntPosition()));
         GUILayout.Space(10);
         GUILayout.Label($"Owners ({selectedOwners.Count + (playerOwner ? 1 : 0)} selected)", label!);
-        playerOwner = GUILayout.Toggle(playerOwner, "Player (" + Player.Instance.playerName + ")", toggle!, GUILayout.MinHeight(40));
+        playerOwner = GUILayout.Toggle(playerOwner, editingGlobal ? "Player (each save's character)" : "Player (" + Player.Instance.playerName + ")", toggle!, GUILayout.MinHeight(40));
         search = GUILayout.TextField(search, 100, textField!, GUILayout.Height(40));
         ownerScroll = GUILayout.BeginScrollView(ownerScroll, GUILayout.ExpandHeight(true));
         var npcs = NeuralNPC.neuralNPCs.Values.Where(n => n != null && n.npcName != NPCName.None &&
@@ -194,20 +191,21 @@ public sealed class PropertyWindow : ModToolBehaviour
             if (!GUILayout.Toggle(true, missing + " (not loaded)", toggle!, GUILayout.MinHeight(40))) selectedOwners.Remove(missing);
         GUILayout.EndScrollView();
         GUILayout.BeginHorizontal();
-        if (GUILayout.Button("Apply owners", button!, GUILayout.Height(48)))
+        if (GUILayout.Button(editingGlobal ? "Save global owners" : "Apply owners", button!, GUILayout.Height(48)))
         {
             try
             {
                 if (selectedOwners.Any(n => npcs.Any(g => string.Equals(g.Key, n, StringComparison.OrdinalIgnoreCase) && g.Count() > 1)))
                     throw new InvalidOperationException("An owner has a duplicate NPC name. Give those NPCs distinct names first.");
-                PropertyStore.SaveRule(propertyName, selectedOwners, previousName, playerOwned: playerOwner);
+                if (editingGlobal) GlobalProperties.SaveRule(propertyName, selectedOwners, previousName, playerOwned: playerOwner);
+                else PropertyStore.SaveRule(propertyName, selectedOwners, previousName, playerOwned: playerOwner);
                 previousName = propertyName = PropertyNames.Normalize(propertyName);
-                message = "Owners applied. Save your game to keep this mapping.";
+                message = editingGlobal ? "Global owners saved to JSON for all saves. Save-specific mappings still take priority." : "Owners applied to this save. Save your game to keep this mapping.";
                 summary = PropertyController.Summary();
             }
             catch (Exception ex) { message = ex.Message; }
         }
-        if (GUILayout.Button("Transfer + rename tiles", button!, GUILayout.Height(48)))
+        if (!editingGlobal && GUILayout.Button("Transfer + rename tiles", button!, GUILayout.Height(48)))
         {
             try
             {
@@ -221,17 +219,54 @@ public sealed class PropertyWindow : ModToolBehaviour
             catch (Exception ex) { message = ex.Message; }
         }
         GUILayout.EndHorizontal();
-        if (previousName != null && PropertyStore.Rules.Any(r => r.Name.Equals(previousName, StringComparison.OrdinalIgnoreCase)) &&
-            GUILayout.Button("Remove mapping", button!, GUILayout.Height(44)))
+        var scopeRules = editingGlobal ? GlobalProperties.Rules : PropertyStore.Rules;
+        if (previousName != null && scopeRules.Any(r => r.Name.Equals(previousName, StringComparison.OrdinalIgnoreCase)) &&
+            GUILayout.Button(editingGlobal ? "Remove global mapping" : "Remove save mapping", button!, GUILayout.Height(44)))
         {
-            PropertyStore.DeleteRule(previousName);
-            ClearEditor();
-            message = "Mapping removed. Automatic NPC-name matching applies again. Save your game to keep the change.";
+            try
+            {
+                if (editingGlobal) GlobalProperties.DeleteRule(previousName);
+                else PropertyStore.DeleteRule(previousName);
+                SelectProperty(previousName);
+                message = editingGlobal
+                    ? "Global mapping removed from JSON. Save-specific mappings are retained."
+                    : "Save mapping removed. Matching global defaults apply again. Save your game to keep the change.";
+                summary = PropertyController.Summary();
+            }
+            catch (Exception ex) { message = ex.Message; }
         }
         GUILayout.EndVertical();
         GUILayout.EndHorizontal();
         GUILayout.Space(10);
-        GUILayout.Label(message.Length > 0 ? message : "These owner mappings are stored in this world's save. Existing NPC Name - Property labels also work automatically.", label!);
+        GUILayout.Label(message.Length > 0 ? message : editingGlobal
+            ? "Global changes are written immediately to BepInEx/config/NamedNPCProperty/global-properties.json."
+            : "These mappings are stored in this world's save and override global defaults. NPC Name - Property labels also work automatically.", label!);
+    }
+
+    private void SetScope(bool global)
+    {
+        if (editingGlobal == global) return;
+        editingGlobal = global;
+        if (previousName != null) SelectProperty(previousName);
+        else ClearEditor();
+    }
+
+    private void SelectProperty(string name)
+    {
+        previousName = propertyName = PropertyNames.Normalize(name);
+        // Show the actual global rule even when a save-specific override hides it.
+        var current = editingGlobal ? PropertyRule.Match(GlobalProperties.Rules, propertyName) : null;
+        current ??= PropertyController.KnownProperties().FirstOrDefault(r => r.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase));
+        selectedOwners.Clear();
+        if (current != null) selectedOwners.UnionWith(current.Owners);
+        playerOwner = current?.PlayerOwned ?? false;
+        message = PropertyController.PropertyStatus(propertyName);
+        var local = PropertyRule.Match(PropertyStore.Rules, propertyName);
+        var global = PropertyRule.Match(GlobalProperties.Rules, propertyName);
+        if (editingGlobal && local != null) message = "This save overrides global owners through: " + local.Name;
+        else if (editingGlobal && global != null) message = "Global owners from: " + global.Name;
+        else if (!editingGlobal && local != null) message = "Save-specific owners from: " + local.Name;
+        else if (!editingGlobal && global != null) message = "Global owners from: " + global.Name + ". Apply owners creates a save-specific override.";
     }
 
     private void ClearEditor()

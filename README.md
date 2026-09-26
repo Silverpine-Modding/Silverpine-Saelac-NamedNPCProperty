@@ -1,4 +1,4 @@
-# Named NPC Property 1.1.5
+# Named NPC Property 1.2.0
 
 [Download the latest release](https://github.com/Silverpine-Modding/Silverpine-Saelac-NamedNPCProperty/releases/latest)
 
@@ -7,6 +7,7 @@ or create a custom property name and select multiple owners through Modding Tool
 Transfer property by replacing the owner name on its tiles, with immediate
 updates to NPC or player access. Custom doors support local zone-based knocking.
 Overnight invitations from any co-owner cover the shared property's beds.
+Keep ownership in one save, or define global family mappings shared across saves.
 
 ## Requirements and installation
 
@@ -116,7 +117,7 @@ want those eligible doors unlocked, including any you intentionally left locked.
 ## Custom property names and multiple owners
 
 1. Load your world and open **Inventory > Mods > Named NPC Property**.
-2. Select **Property names and owners**, then **New mapping**.
+2. Select **Property names and owners > This save**, then **New mapping**.
 3. Enter a tile name such as `Redmere Family House`. **Use current property**
    selects the property underneath the player, or copies an unmanaged tile's name.
 4. Check every NPC who should own the property, optionally including **Player**.
@@ -130,8 +131,8 @@ sets the matching rule while keeping existing tile names. Subareas such as
 such as `Redmere Family House - Guest Wing` can have different owners.
 
 Explicit mappings take priority over automatic name matching. Select an existing
-mapping to edit its name or owners. **Remove mapping** restores automatic
-matching for those tiles. Changing a mapping's name releases its old name;
+mapping to edit its name or owners. **Remove save mapping** restores matching
+global defaults, or automatic matching if no global rule applies. Changing a mapping's name releases its old name;
 rename the tiles as well if you want them to keep matching.
 
 The **Search** field under **Detected properties** filters the property list as
@@ -139,16 +140,76 @@ you type. It matches partial property names without regard to capitalization;
 **Clear** restores the complete list. This filter is separate from NPC search
 and the editable property tile name.
 
-Mappings are stored **inside the current world's save**, using an invisible
+**This save** mappings are stored **inside the current world's save**, using an invisible
 data prefab registered through Modding Tools. They do not apply to unrelated
 saves. NPC tags are saved by full display name; if an NPC is renamed, update
 their tag. Missing or ambiguous NPC names do not acquire ownership. Save the
 game after editing mappings. Automatic `NPC Name - Property` rules need no
 additional mapping data.
 
+### Global family ownership across saves
+
+Use **Property names and owners > Global: all saves** for recurring households
+such as the Redmeres:
+
+1. Select an existing property or **New mapping**.
+2. Enter the shared zone name, for example `Redmere Family House`.
+3. Select each family member by their full NPC display name.
+4. Select **Save global owners**. The mapping is saved immediately and applies
+   to matching tiles in every save using this game installation.
+
+Subareas such as `Redmere Family House - Kitchen` inherit the family owners.
+Each loaded family member gets the same shared ownership, keys, door access,
+and invitation handling as a save-specific co-owner. No family members are
+guessed or assigned automatically. Global rules store full names, so they resolve
+the correct NPC IDs in each world; absent members remain in the mapping for when
+they load. Ambiguous names do not resolve. **Player (each save's character)**
+optionally grants the current player ownership in every matching world.
+
+The order of precedence is **This save > Global > automatic name matching**.
+Within each scope, the most specific matching room wins. A save-specific parent
+also overrides a more specific global room, so a local transfer or reassignment
+can replace the whole family's ownership in just that world. Global mode shows
+the saved global owners even when this world overrides them. Remove a local
+mapping to restore its matching global default. **Remove global mapping** only
+removes the global rule; local mappings remain intact.
+
+Global mappings are explicit assignments. Mapping the protected vanilla name
+`Redmere House` deliberately replaces native ownership on its matching tiles,
+including subareas. Use `Redmere Family House` for a separate custom building
+if the original house should keep its native owners and private/public layout.
+Simply installing this update adds no mappings and preserves vanilla behavior.
+
+The plugin creates this file on first startup:
+
+`BepInEx/config/NamedNPCProperty/global-properties.json`
+
+It is shared by saves in this installation, separate from world save data. Copy
+it separately when moving your global setup to another installation. Release
+archives do not contain or replace this file. It can also be edited by hand:
+
+```json
+{
+  "version": 1,
+  "properties": [
+    {
+      "name": "Example Family House",
+      "owners": ["First NPC Full Name", "Second NPC Full Name"],
+      "playerOwned": false
+    }
+  ]
+}
+```
+
+Replace the example names with actual NPC display names. After manual edits,
+choose **Overview > Reload global mappings from JSON**, reload a world, or
+restart the game. Invalid JSON retains the previously loaded mappings and shows
+an error; editor actions will not overwrite an invalid file. Global writes use
+a temporary file and replace the previous file only after writing succeeds.
+
 ## Transfer property by renaming its tiles
 
-1. Open **Inventory > Mods > Named NPC Property > Property names and owners**.
+1. Open **Inventory > Mods > Named NPC Property > Property names and owners > This save**.
 2. Select the property in **Detected properties**, or stand on it and choose
    **Use current property**.
 3. Uncheck the old owners and select exactly one NPC or **Player**.
@@ -180,6 +241,8 @@ rules still work. Doors keep their current open/locked state during transfer;
 an authorized owner can unlock them when opening them.
 
 Transfers save an authoritative owner mapping along with the renamed tiles.
+They affect only the loaded world, including when the previous owners came
+from a global family mapping. The global JSON remains unchanged.
 You can also transfer automatically named tiles manually by replacing their
 owner prefix in your tile editor. **Apply owners** remains available for shared
 ownership. Version 1.0.x mappings load in 1.1.x without acquiring player ownership.
@@ -345,7 +408,7 @@ dotnet build 'Plugin Development/NamedNPCProperty/Tests/NamedNPCProperty.Tests.c
 dotnet 'Plugin Development/NamedNPCProperty/Tests/bin/Release/net9.0/NamedNPCProperty.Tests.dll'
 ```
 
-The **287 automated checks** execute the actual ownership controller, name
+The **331 automated checks** execute the actual ownership controller, name
 matcher, transfer, door and sleepover handlers, mapping codec, and metadata store against
 a small simulated world. They cover owner/key changes, rollback, player rights,
 shared owners, version 1 save migration, and local knock boundaries. Sleepover
@@ -363,6 +426,9 @@ nonempty zone label in the installed game is covered by the protected names.
 Rectangle checks include all 512 three-by-three tile arrangements, 150 irregular
 properties, courtyards, disconnected buildings, a 10,000-tile rectangle, stable
 layouts across registration orders, and owner/player-access boundaries.
+Global mapping checks cover JSON roundtrips, family/subarea ownership, scope
+precedence, world changes, local transfers, missing/duplicate names, native
+protection, invalid files, failed writes, and manual JSON edits.
 These are automated regression/compatibility checks, not a live Unity playtest.
 
 Recommended in-game check: label a small property with a bed and door, assign two

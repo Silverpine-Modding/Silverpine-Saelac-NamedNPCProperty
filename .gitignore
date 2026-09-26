@@ -26,6 +26,7 @@ saves/
 *.cfg
 *.log
 *.dmp
+global-properties.json
 backups/
 *.Backups/
 

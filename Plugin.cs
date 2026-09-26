@@ -5,6 +5,7 @@ using HarmonyLib;
 using Silverpine.ModdingTools;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using UnityEngine;
 
@@ -16,7 +17,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "Saelac.Silverpine.NamedNPCProperty";
     public const string PluginName = "Named NPC Property";
-    public const string PluginVersion = "1.1.5";
+    public const string PluginVersion = "1.2.0";
     internal static ManualLogSource Log = null!;
     internal static ConfigEntry<bool> EnabledSetting = null!, CustomKeyOffers = null!;
 
@@ -26,6 +27,7 @@ public sealed class Plugin : BaseUnityPlugin
         EnabledSetting = Config.Bind("General", "Enabled", true, "Assign tiles named NPC Name - Property to that NPC. Existing plots remain intact.");
         CustomKeyOffers = Config.Bind("General", "CustomNPCKeyOffers", true, "At the start of a new day, custom NPCs with named property and relationship 80+ can offer their key through the game's existing key-giving event.");
         EnabledSetting.SettingChanged += (_, _) => PropertyController.Reset();
+        GlobalProperties.Initialize(Path.Combine(Paths.ConfigPath, "NamedNPCProperty", "global-properties.json"));
         SerializationManager.On2FramesAfterFinishedLoading += PropertyController.AfterLoad;
         PropertyStore.Register();
         ModdingToolsMenu.RegisterSession(PluginGuid + ".settings", PluginName,

@@ -2,6 +2,8 @@ using Mono.Cecil;
 using NamedNPCProperty;
 using UnityEngine;
 
+try
+{
 int passed = 0;
 void Check(bool condition, string description)
 {
@@ -594,6 +596,8 @@ Check(distinctAccessPlots.Single(p => p.bounds.xMin == 612).owners.ToHashSet().S
 Check(Plot.allPlots.Contains(oldPlot) && oldPlot.bounds.xMin == -5 && oldPlot.bounds.xMax == -3 && oldPlot.bounds.yMin == -5 && oldPlot.bounds.yMax == -3,
     "compacting generated plots never rewrites a native plot's bounds");
 
+GlobalPropertyChecks.Run(Check);
+
 // Verify compatibility against the installed game's metadata; no Unity process is launched.
 string root = Directory.GetCurrentDirectory();
 using var native = AssemblyDefinition.ReadAssembly(Path.Combine(root, "Silverpine_Data", "Managed", "Assembly-CSharp.dll"));
@@ -634,6 +638,15 @@ var pluginType = plugin.MainModule.Types.Single(t => t.Name == "Plugin");
 Check(pluginType.CustomAttributes.Any(a => a.AttributeType.Name == "BepInDependency" && a.ConstructorArguments.Any(v => Equals(v.Value, "Saelac.Silverpine.ModdingTools"))), "plugin declares the documented Modding Tools hard dependency");
 var awakeCalls = pluginType.Methods.Single(m => m.Name == "Awake").Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
 Check(awakeCalls.Any(m => m.Name == "RegisterSession" && m.DeclaringType.Name == "ModdingToolsMenu") && awakeCalls.Any(m => m.Name == "RegisterSession" && m.DeclaringType.Name == "InventoryModTools"), "Awake registers main-menu and inventory sessions through the framework");
+Check(awakeCalls.Any(m => m.Name == "Initialize" && m.DeclaringType.Name == "GlobalProperties") && awakeCalls.Any(m => m.Name == "get_ConfigPath" && m.DeclaringType.Name == "Paths"),
+    "global JSON initializes once from BepInEx config during bootstrap");
+using var serialization = AssemblyDefinition.ReadAssembly(Path.Combine(root, "Silverpine_Data", "Managed", "System.Runtime.Serialization.dll"));
+Check(serialization.MainModule.Types.Any(t => t.FullName == "System.Runtime.Serialization.Json.DataContractJsonSerializer") &&
+    serialization.MainModule.Types.Single(t => t.FullName == "System.Runtime.Serialization.Json.JsonReaderWriterFactory").Methods.Any(m => m.Name == "CreateJsonWriter" && m.Parameters.Count == 5),
+    "installed Unity runtime supplies the JSON serializer and indented writer without another mod dependency");
+var editorCalls = plugin.MainModule.Types.Single(t => t.Name == "PropertyWindow").Methods.Single(m => m.Name == "DrawEditor").Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
+Check(new[] { "GlobalProperties", "PropertyStore" }.All(t => editorCalls.Any(m => m.DeclaringType.Name == t && m.Name == "SaveRule") && editorCalls.Any(m => m.DeclaringType.Name == t && m.Name == "DeleteRule")),
+    "property editor connects save and remove actions to both ownership scopes");
 Check(pluginType.Methods.Where(m => m.Name is "OnDestroy" or "OnDisable").All(m => m.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().All(c => !c.Name.StartsWith("Unpatch") && !c.Name.StartsWith("remove_") && c.Name != "Reset")), "bootstrap host destruction does not remove persistent hooks, patches, or property state");
 Check(plugin.MainModule.Types.Single(t => t.Name == "PropertyWindow").BaseType.Name == "ModToolBehaviour", "temporary window delegates session lifecycle to ModToolBehaviour");
 Check(plugin.MainModule.Types.Single(t => t.Name == "PropertyStore").Methods.Single(m => m.Name == "Register").Body.Instructions.Any(i =>
@@ -651,3 +664,10 @@ Check(plugin.MainModule.Types.Single(t => t.Name == "FloorNameInputPatch").Metho
 Check(plugin.MainModule.Types.Single(t => t.Name == "PropertyWindow").Methods.Single(m => m.Name == "DrawOverview").Body.Instructions.Any(i =>
     i.Operand is MethodReference m && m.Name == "Rescan"), "the overview rescan button performs native-zone registration recovery");
 Console.WriteLine($"All {passed} checks passed.");
+}
+catch (Exception ex)
+{
+    // Report failures without launching Windows Error Reporting crash dialogs.
+    Console.Error.WriteLine(ex);
+    Environment.ExitCode = 1;
+}
