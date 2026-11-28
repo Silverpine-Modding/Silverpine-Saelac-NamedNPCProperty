@@ -19,6 +19,7 @@
     <Compile Include="..\GlobalProperties.cs" Link="GlobalProperties.cs" />
     <!-- Execute the unmodified exported native sleepover action against the simulated world. -->
     <Compile Include="..\..\..\export\AssetRipper_export_20260722_191903\Scripts\Assembly-CSharp\NPCFunction_OfferBed.cs" Link="Native\NPCFunction_OfferBed.cs" />
+    <Compile Include="..\..\..\export\AssetRipper_export_20260722_191903\Scripts\Assembly-CSharp\RoutineArgument_LockAllDoors.cs" Link="Native\RoutineArgument_LockAllDoors.cs" />
     <Reference Include="Mono.Cecil"><HintPath>..\..\..\BepInEx\core\Mono.Cecil.dll</HintPath></Reference>
   </ItemGroup>
 </Project>

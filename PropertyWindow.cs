@@ -9,7 +9,7 @@ namespace NamedNPCProperty;
 public sealed class PropertyWindow : ModToolBehaviour
 {
     private Vector2 scroll;
-    private GUIStyle? panel, title, label, toggle, button, textField;
+    private GUIStyle? panel, section, title, heading, label, toggle, button, selectedButton, textField;
     private string summary = "";
     private float nextSummary;
     private int repairableDoorCount;
@@ -17,11 +17,12 @@ public sealed class PropertyWindow : ModToolBehaviour
     private bool editing;
     private bool editingGlobal;
     private bool playerOwner;
+    private bool publicAccess;
     private string propertyName = "", search = "", message = "";
     private string propertySearch = "";
     private string? previousName;
     private readonly HashSet<string> selectedOwners = new(StringComparer.OrdinalIgnoreCase);
-    private Vector2 ruleScroll, ownerScroll;
+    private Vector2 ruleScroll, ownerScroll, detailsScroll;
 
     internal static void Open(ModToolSession session)
     {
@@ -72,18 +73,19 @@ public sealed class PropertyWindow : ModToolBehaviour
         GUI.color = Color.white;
         GUI.backgroundColor = Color.white;
         EnsureStyles();
-        GUILayout.BeginArea(new Rect(380, 90, 1160, 900), panel!);
-        GUILayout.Label("Named NPC Property", title!);
-        GUILayout.Space(18);
+        GUILayout.BeginArea(new Rect(40, 32, 1840, 1016), panel!);
         GUILayout.BeginHorizontal();
-        if (GUILayout.Button("Overview", button!, GUILayout.Height(48))) editing = false;
-        if (GUILayout.Button("Property names and owners", button!, GUILayout.Height(48))) editing = true;
+        GUILayout.Label("Named NPC Property", title!);
+        if (GUILayout.Button("Close", button!, GUILayout.Width(160), GUILayout.Height(48))) Close();
+        GUILayout.EndHorizontal();
+        GUILayout.Space(12);
+        GUILayout.BeginHorizontal();
+        if (GUILayout.Button("Overview", !editing ? selectedButton! : button!, GUILayout.Height(48))) editing = false;
+        if (GUILayout.Button("Property names and owners", editing ? selectedButton! : button!, GUILayout.Height(48))) editing = true;
         GUILayout.EndHorizontal();
         GUILayout.Space(14);
         if (editing) DrawEditor();
         else DrawOverview();
-        GUILayout.Space(16);
-        if (GUILayout.Button("Close", button!, GUILayout.Height(54))) Close();
         GUILayout.EndArea();
     }
 
@@ -135,19 +137,23 @@ public sealed class PropertyWindow : ModToolBehaviour
             return;
         }
         GUILayout.BeginHorizontal();
-        if (GUILayout.Button(editingGlobal ? "This save" : "This save (selected)", button!, GUILayout.Height(48))) SetScope(false);
-        if (GUILayout.Button(editingGlobal ? "Global: all saves (selected)" : "Global: all saves", button!, GUILayout.Height(48))) SetScope(true);
+        if (GUILayout.Button(editingGlobal ? "This save" : "This save (selected)", !editingGlobal ? selectedButton! : button!, GUILayout.Height(48))) SetScope(false);
+        if (GUILayout.Button(editingGlobal ? "Global: all saves (selected)" : "Global: all saves", editingGlobal ? selectedButton! : button!, GUILayout.Height(48))) SetScope(true);
         GUILayout.EndHorizontal();
         GUILayout.Label(editingGlobal
-            ? "Global mappings apply in every save with matching NPC names. Save-specific mappings take priority, including over global subareas."
-            : "Changes apply to this world. Transfer + rename tiles gives a property to one recipient. Apply owners supports shared ownership.", label!);
+            ? "Global settings apply across saves. Save-specific mappings take priority, including over global subareas."
+            : "Settings apply to this world. Save your game to keep changes. Select a property, its owners, and its door access.", label!);
         GUILayout.Space(12);
-        GUILayout.BeginHorizontal();
-        GUILayout.BeginVertical(GUILayout.Width(350));
-        GUILayout.Label("Detected properties", label!);
+        var npcs = NeuralNPC.neuralNPCs.Values.Where(n => n != null && n.npcName != NPCName.None &&
+            (!n.IsCustomNPC() || n.GetComponent<CustomNPCHandler>() != null)).Select(n => n.GetFinalName())
+            .Where(n => !string.IsNullOrWhiteSpace(n)).GroupBy(PropertyNames.Normalize, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key).ToArray();
+
+        GUILayout.BeginHorizontal(GUILayout.ExpandHeight(true));
+        GUILayout.BeginVertical(section!, GUILayout.Width(520), GUILayout.ExpandHeight(true));
+        GUILayout.Label("Detected properties", heading!);
         GUILayout.BeginHorizontal();
         GUILayout.Label("Search", label!, GUILayout.Width(84), GUILayout.Height(40));
-        string nextPropertySearch = GUILayout.TextField(propertySearch, 200, textField!, GUILayout.Height(40));
+        string nextPropertySearch = GUILayout.TextField(propertySearch, 200, textField!, GUILayout.MinWidth(0), GUILayout.Height(40));
         if (GUILayout.Button("Clear", button!, GUILayout.Width(80), GUILayout.Height(40))) nextPropertySearch = "";
         if (nextPropertySearch != propertySearch)
         {
@@ -162,49 +168,42 @@ public sealed class PropertyWindow : ModToolBehaviour
             .Where(r => propertyQuery.Length == 0 || r.Name.IndexOf(propertyQuery, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
         if (visibleProperties.Length == 0) GUILayout.Label("No properties match this search.", label!);
         foreach (var rule in visibleProperties)
-            if (GUILayout.Button(rule.Name, button!, GUILayout.MinHeight(48))) SelectProperty(rule.Name);
+            if (GUILayout.Button(rule.Name + (rule.PublicAccess ? "\nPublic doors" : ""),
+                string.Equals(previousName, rule.Name, StringComparison.OrdinalIgnoreCase) ? selectedButton! : button!,
+                GUILayout.MinHeight(56))) SelectProperty(rule.Name);
         GUILayout.EndScrollView();
         GUILayout.EndVertical();
-        GUILayout.Space(22);
-        GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
+        GUILayout.Space(20);
+
+        GUILayout.BeginVertical(section!, GUILayout.Width(600), GUILayout.ExpandHeight(true));
+        GUILayout.Label("Property settings", heading!);
+        detailsScroll = GUILayout.BeginScrollView(detailsScroll, GUILayout.ExpandHeight(true));
         GUILayout.Label("Property tile name", label!);
-        propertyName = GUILayout.TextField(propertyName, 200, textField!, GUILayout.Height(44));
+        propertyName = GUILayout.TextField(propertyName, 200, textField!, GUILayout.MinWidth(0), GUILayout.Height(46));
         if (GUILayout.Button("Use current property", button!, GUILayout.Height(44)))
             SelectProperty(PropertyController.PropertyNameAt(Player.Instance.transform.GetVector2IntPosition()));
+        GUILayout.Space(20);
+        GUILayout.Label("Door access", heading!);
+        publicAccess = GUILayout.Toggle(publicAccess, "Public property: keep doors unlocked", toggle!, GUILayout.MinHeight(54));
+        GUILayout.Label("Visitors can enter public areas. NPC ownership, building permission, bed use, and furniture protection still apply.", label!);
         GUILayout.Space(10);
-        GUILayout.Label($"Owners ({selectedOwners.Count + (playerOwner ? 1 : 0)} selected)", label!);
-        playerOwner = GUILayout.Toggle(playerOwner, editingGlobal ? "Player (each save's character)" : "Player (" + Player.Instance.playerName + ")", toggle!, GUILayout.MinHeight(40));
-        search = GUILayout.TextField(search, 100, textField!, GUILayout.Height(40));
-        ownerScroll = GUILayout.BeginScrollView(ownerScroll, GUILayout.ExpandHeight(true));
-        var npcs = NeuralNPC.neuralNPCs.Values.Where(n => n != null && n.npcName != NPCName.None &&
-            (!n.IsCustomNPC() || n.GetComponent<CustomNPCHandler>() != null)).Select(n => n.GetFinalName())
-            .Where(n => !string.IsNullOrWhiteSpace(n)).GroupBy(PropertyNames.Normalize, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key).ToArray();
-        foreach (var npc in npcs)
-        {
-            string name = npc.Key;
-            if (search.Length > 0 && name.IndexOf(search, StringComparison.OrdinalIgnoreCase) < 0) continue;
-            if (npc.Count() > 1) { GUILayout.Label(name + " (duplicate name; rename NPC first)", label!); continue; }
-            bool selected = GUILayout.Toggle(selectedOwners.Contains(name), name, toggle!, GUILayout.MinHeight(40));
-            if (selected) selectedOwners.Add(name); else selectedOwners.Remove(name);
-        }
-        foreach (string missing in selectedOwners.Where(n => !npcs.Any(g => string.Equals(g.Key, n, StringComparison.OrdinalIgnoreCase))).ToArray())
-            if (!GUILayout.Toggle(true, missing + " (not loaded)", toggle!, GUILayout.MinHeight(40))) selectedOwners.Remove(missing);
-        GUILayout.EndScrollView();
-        GUILayout.BeginHorizontal();
-        if (GUILayout.Button(editingGlobal ? "Save global owners" : "Apply owners", button!, GUILayout.Height(48)))
+        GUILayout.Label("For a private room, create a more specific mapping such as Family House - Bedroom and leave public access off.", label!);
+        GUILayout.Space(22);
+        if (GUILayout.Button(editingGlobal ? "Save global settings" : "Apply property settings", button!, GUILayout.Height(54)))
         {
             try
             {
                 if (selectedOwners.Any(n => npcs.Any(g => string.Equals(g.Key, n, StringComparison.OrdinalIgnoreCase) && g.Count() > 1)))
                     throw new InvalidOperationException("An owner has a duplicate NPC name. Give those NPCs distinct names first.");
-                if (editingGlobal) GlobalProperties.SaveRule(propertyName, selectedOwners, previousName, playerOwned: playerOwner);
-                else PropertyStore.SaveRule(propertyName, selectedOwners, previousName, playerOwned: playerOwner);
+                if (editingGlobal) GlobalProperties.SaveRule(propertyName, selectedOwners, previousName, playerOwned: playerOwner, publicAccess: publicAccess);
+                else PropertyStore.SaveRule(propertyName, selectedOwners, previousName, playerOwned: playerOwner, publicAccess: publicAccess);
                 previousName = propertyName = PropertyNames.Normalize(propertyName);
-                message = editingGlobal ? "Global owners saved to JSON for all saves. Save-specific mappings still take priority." : "Owners applied to this save. Save your game to keep this mapping.";
+                message = editingGlobal ? "Global settings saved. Save-specific mappings still take priority." : "Property settings applied. Save your game to keep this mapping.";
                 summary = PropertyController.Summary();
             }
             catch (Exception ex) { message = ex.Message; }
         }
+        GUILayout.Space(10);
         if (!editingGlobal && GUILayout.Button("Transfer + rename tiles", button!, GUILayout.Height(48)))
         {
             try
@@ -213,12 +212,14 @@ public sealed class PropertyWindow : ModToolBehaviour
                     throw new InvalidOperationException("Select just the player or one NPC as the transfer recipient.");
                 previousName = propertyName = PropertyController.TransferProperty(propertyName,
                     playerOwner ? Player.Instance.playerName : selectedOwners.Single(), playerOwner);
+                publicAccess = PropertyStore.Match(propertyName)?.PublicAccess ?? false;
                 message = "Transferred ownership and renamed the tiles. Save your game to keep the transfer.";
                 summary = PropertyController.Summary();
             }
             catch (Exception ex) { message = ex.Message; }
         }
-        GUILayout.EndHorizontal();
+        if (!editingGlobal) GUILayout.Label("Transfer selects one recipient and renames the tiles. Existing public/private room settings are retained; apply access changes separately.", label!);
+        GUILayout.Space(12);
         var scopeRules = editingGlobal ? GlobalProperties.Rules : PropertyStore.Rules;
         if (previousName != null && scopeRules.Any(r => r.Name.Equals(previousName, StringComparison.OrdinalIgnoreCase)) &&
             GUILayout.Button(editingGlobal ? "Remove global mapping" : "Remove save mapping", button!, GUILayout.Height(44)))
@@ -235,12 +236,36 @@ public sealed class PropertyWindow : ModToolBehaviour
             }
             catch (Exception ex) { message = ex.Message; }
         }
+        GUILayout.Space(18);
+        GUILayout.Label(message.Length > 0 ? message : editingGlobal
+            ? "Global settings are saved immediately for all worlds."
+            : "Select owners in the right column, then apply your settings.", label!);
+        GUILayout.EndScrollView();
+        GUILayout.EndVertical();
+
+        GUILayout.Space(20);
+        GUILayout.BeginVertical(section!, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
+        GUILayout.Label($"Owners ({selectedOwners.Count + (playerOwner ? 1 : 0)} selected)", heading!);
+        playerOwner = GUILayout.Toggle(playerOwner, editingGlobal ? "Player (each save's character)" : "Player (" + Player.Instance.playerName + ")", toggle!, GUILayout.MinHeight(48));
+        GUILayout.BeginHorizontal();
+        GUILayout.Label("Search", label!, GUILayout.Width(84), GUILayout.Height(40));
+        search = GUILayout.TextField(search, 100, textField!, GUILayout.MinWidth(0), GUILayout.Height(40));
+        if (GUILayout.Button("Clear", button!, GUILayout.Width(80), GUILayout.Height(40))) search = "";
+        GUILayout.EndHorizontal();
+        ownerScroll = GUILayout.BeginScrollView(ownerScroll, GUILayout.ExpandHeight(true));
+        foreach (var npc in npcs)
+        {
+            string name = npc.Key;
+            if (search.Length > 0 && name.IndexOf(search, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            if (npc.Count() > 1) { GUILayout.Label(name + " (duplicate name; rename NPC first)", label!); continue; }
+            bool selected = GUILayout.Toggle(selectedOwners.Contains(name), name, toggle!, GUILayout.MinHeight(46));
+            if (selected) selectedOwners.Add(name); else selectedOwners.Remove(name);
+        }
+        foreach (string missing in selectedOwners.Where(n => !npcs.Any(g => string.Equals(g.Key, n, StringComparison.OrdinalIgnoreCase))).ToArray())
+            if (!GUILayout.Toggle(true, missing + " (not loaded)", toggle!, GUILayout.MinHeight(46))) selectedOwners.Remove(missing);
+        GUILayout.EndScrollView();
         GUILayout.EndVertical();
         GUILayout.EndHorizontal();
-        GUILayout.Space(10);
-        GUILayout.Label(message.Length > 0 ? message : editingGlobal
-            ? "Global changes are written immediately to BepInEx/config/NamedNPCProperty/global-properties.json."
-            : "These mappings are stored in this world's save and override global defaults. NPC Name - Property labels also work automatically.", label!);
     }
 
     private void SetScope(bool global)
@@ -260,13 +285,14 @@ public sealed class PropertyWindow : ModToolBehaviour
         selectedOwners.Clear();
         if (current != null) selectedOwners.UnionWith(current.Owners);
         playerOwner = current?.PlayerOwned ?? false;
+        publicAccess = current?.PublicAccess ?? false;
         message = PropertyController.PropertyStatus(propertyName);
         var local = PropertyRule.Match(PropertyStore.Rules, propertyName);
         var global = PropertyRule.Match(GlobalProperties.Rules, propertyName);
         if (editingGlobal && local != null) message = "This save overrides global owners through: " + local.Name;
         else if (editingGlobal && global != null) message = "Global owners from: " + global.Name;
         else if (!editingGlobal && local != null) message = "Save-specific owners from: " + local.Name;
-        else if (!editingGlobal && global != null) message = "Global owners from: " + global.Name + ". Apply owners creates a save-specific override.";
+        else if (!editingGlobal && global != null) message = "Global owners from: " + global.Name + ". Applying settings creates a save-specific override.";
     }
 
     private void ClearEditor()
@@ -275,19 +301,24 @@ public sealed class PropertyWindow : ModToolBehaviour
         propertyName = search = message = "";
         selectedOwners.Clear();
         playerOwner = false;
+        publicAccess = false;
     }
 
     private void EnsureStyles()
     {
         if (panel != null) return;
-        panel = new GUIStyle(GUI.skin.box) { padding = new RectOffset(32, 32, 28, 28) };
-        title = new GUIStyle(GUI.skin.label) { fontSize = 32, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+        panel = new GUIStyle(GUI.skin.box) { padding = new RectOffset(24, 24, 22, 22) };
+        section = new GUIStyle(GUI.skin.box) { padding = new RectOffset(16, 16, 16, 16) };
+        title = new GUIStyle(GUI.skin.label) { fontSize = 32, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleLeft };
+        heading = new GUIStyle(GUI.skin.label) { fontSize = 26, fontStyle = FontStyle.Bold, wordWrap = true };
         label = new GUIStyle(GUI.skin.label) { fontSize = 24, wordWrap = true, richText = false };
         toggle = new GUIStyle(GUI.skin.toggle) { fontSize = 24, wordWrap = true };
         button = new GUIStyle(GUI.skin.button) { fontSize = 24 };
         button.wordWrap = true;
+        selectedButton = new GUIStyle(button) { fontStyle = FontStyle.Bold };
+        selectedButton.normal.textColor = new Color(0.65f, 0.9f, 1f);
         textField = new GUIStyle(GUI.skin.textField) { fontSize = 24 };
-        title.normal.textColor = label.normal.textColor = toggle.normal.textColor = Color.white;
+        title.normal.textColor = heading.normal.textColor = label.normal.textColor = toggle.normal.textColor = Color.white;
     }
     // ModToolBehaviour owns disable/destroy/framework-close cleanup for this temporary window.
 }

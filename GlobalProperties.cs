@@ -28,6 +28,7 @@ internal static class GlobalProperties
         [DataMember(Name = "name", IsRequired = true, Order = 0)] public string Name = "";
         [DataMember(Name = "owners", IsRequired = true, Order = 1)] public List<string> Owners = new();
         [DataMember(Name = "playerOwned", Order = 2)] public bool PlayerOwned;
+        [DataMember(Name = "publicAccess", Order = 3)] public bool PublicAccess;
     }
 
     internal static void Initialize(string path)
@@ -64,9 +65,9 @@ internal static class GlobalProperties
         return rules.Count;
     }
 
-    internal static void SaveRule(string label, IEnumerable<string> owners, string? previousName = null, bool playerOwned = false)
+    internal static void SaveRule(string label, IEnumerable<string> owners, string? previousName = null, bool playerOwned = false, bool publicAccess = false)
     {
-        var rule = Validate(label, owners, playerOwned);
+        var rule = Validate(label, owners, playerOwned, publicAccess);
         // Read before editing so manual file edits are retained and an invalid file
         // is never silently overwritten by the editor's last successful snapshot.
         var next = ReadRules();
@@ -93,7 +94,7 @@ internal static class GlobalProperties
         PropertyController.Refresh();
     }
 
-    private static PropertyRule Validate(string label, IEnumerable<string> owners, bool playerOwned)
+    private static PropertyRule Validate(string label, IEnumerable<string> owners, bool playerOwned, bool publicAccess)
     {
         string name = PropertyNames.Normalize(label);
         if (name.Length == 0 || name.Length > 200) throw new InvalidDataException("Enter a global property name (up to 200 characters).");
@@ -102,7 +103,7 @@ internal static class GlobalProperties
         if (selected.Count > 1024 || selected.Any(n => n.Length == 0 || n.Length > 200))
             throw new InvalidDataException("Each global owner needs a full NPC name of 1-200 characters (maximum 1024 owners).");
         if (selected.Count == 0 && !playerOwned) throw new InvalidDataException("Select the player or at least one NPC owner.");
-        return new PropertyRule { Name = name, Owners = selected, PlayerOwned = playerOwned };
+        return new PropertyRule { Name = name, Owners = selected, PlayerOwned = playerOwned, PublicAccess = publicAccess };
     }
 
     private static List<PropertyRule> ReadRules()
@@ -116,7 +117,7 @@ internal static class GlobalProperties
             throw new InvalidDataException("The global property file needs version 1 and a properties list.");
         if (document.Properties.Count > 4096) throw new InvalidDataException("Too many global property mappings (maximum 4096).");
         var next = document.Properties.Select(e => e == null ? throw new InvalidDataException("A global property entry cannot be null.") :
-            Validate(e.Name, e.Owners, e.PlayerOwned)).ToList();
+            Validate(e.Name, e.Owners, e.PlayerOwned, e.PublicAccess)).ToList();
         if (next.Select(r => r.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != next.Count)
             throw new InvalidDataException("Global property names must be unique.");
         return next;
@@ -126,7 +127,7 @@ internal static class GlobalProperties
     {
         if (string.IsNullOrEmpty(filePath)) throw new InvalidOperationException("Global property storage is not initialized.");
         var document = new Document { Properties = next.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(r => new Entry { Name = r.Name, Owners = r.Owners.ToList(), PlayerOwned = r.PlayerOwned }).ToList() };
+            .Select(r => new Entry { Name = r.Name, Owners = r.Owners.ToList(), PlayerOwned = r.PlayerOwned, PublicAccess = r.PublicAccess }).ToList() };
         using var stream = new MemoryStream();
         using (var writer = JsonReaderWriterFactory.CreateJsonWriter(stream, Encoding.UTF8, false, true, "  "))
             new DataContractJsonSerializer(typeof(Document)).WriteObject(writer, document);

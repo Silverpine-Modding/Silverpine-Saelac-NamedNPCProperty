@@ -123,6 +123,7 @@ public class Door : UnityEngine.MonoBehaviour
     public bool TryLock(UnityEngine.GameObject caller)
     {
         NamedNPCProperty.PropertyController.SyncObject(this);
+        if (!NamedNPCProperty.PropertyDoors.AllowLock(this)) return false;
         if (!caller.TryGetComponent<NeuralNPC>(out var npc) || !owners.Contains(npc.npcName)) return false;
         isLocked = true;
         return true;
@@ -271,6 +272,7 @@ public class RoutineArgument_SeekPlayerAndTalk
 }
 public class NPCRoutine
 {
+    public NPCRoutineExecutor executor = null!;
     public object? argument;
     public UnityEngine.Vector2Int Target;
     public NPCRoutine() { }
@@ -287,6 +289,17 @@ public class NPCRoutineExecutor : UnityEngine.MonoBehaviour
     public List<NPCRoutine> GetCurrentAndPreOverrideRoutines() => (currentRoutine != null ? new[] { currentRoutine } : Array.Empty<NPCRoutine>()).Concat(routines).ToList();
 }
 public class RoutineArgument_AnswerDoor { }
+public class RoutineArgument
+{
+    public NPCRoutine routine = null!;
+    public virtual void OnArrivedAtInitialRoutineTargetPosition() { }
+}
+public class CustomContentDefinition_NPC
+{
+    public interface ICustomNPCRoutineArgument { }
+    public enum RoutineArgumentGroup { Doors }
+}
+public class ListUIItem { }
 public class DialogOption
 {
     public string Label;

@@ -17,7 +17,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "Saelac.Silverpine.NamedNPCProperty";
     public const string PluginName = "Named NPC Property";
-    public const string PluginVersion = "1.2.0";
+    public const string PluginVersion = "1.3.0";
     internal static ManualLogSource Log = null!;
     internal static ConfigEntry<bool> EnabledSetting = null!, CustomKeyOffers = null!;
 
@@ -160,6 +160,17 @@ internal static class OwnedDoorOpenPatch
     private static void Prefix(Door __instance, GameObject caller) => PropertyDoors.BeforeOpen(__instance, caller);
 }
 
+[HarmonyPatch(typeof(Door), nameof(Door.TryLock))]
+internal static class PublicDoorLockPatch
+{
+    private static bool Prefix(Door __instance, ref bool __result)
+    {
+        if (PropertyDoors.AllowLock(__instance)) return true;
+        __result = false;
+        return false;
+    }
+}
+
 [HarmonyPatch(typeof(Door), nameof(Door.TryUnlock))]
 internal static class TransferredDoorUnlockPatch
 {
@@ -187,7 +198,8 @@ internal static class LocalKnockPatch
 internal static class OwnedDoorEntryPatch
 {
     private static bool Prefix(Door __instance, GameObject caller) => caller != Player.Instance.gameObject ||
-        !PropertyController.CanPlayerAccess(__instance.transform.GetVector2IntPosition());
+        (!PropertyController.IsPublic(__instance.transform.GetVector2IntPosition()) &&
+         !PropertyController.CanPlayerAccess(__instance.transform.GetVector2IntPosition()));
 }
 
 [HarmonyPatch(typeof(Bed), nameof(Bed.OnInteract))]

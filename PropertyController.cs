@@ -14,11 +14,11 @@ internal static class PropertyController
     {
         internal readonly string Name, Zone;
         internal readonly NPCName[] Owners;
-        internal readonly bool PlayerOwned;
-        internal Area(string name, string zone, NPCName[] owners, bool playerOwned)
-        { Name = name; Zone = zone; Owners = owners; PlayerOwned = playerOwned; }
+        internal readonly bool PlayerOwned, PublicAccess;
+        internal Area(string name, string zone, NPCName[] owners, bool playerOwned, bool publicAccess = false)
+        { Name = name; Zone = zone; Owners = owners; PlayerOwned = playerOwned; PublicAccess = publicAccess; }
         internal bool SameAs(Area other) => Name == other.Name && Zone == other.Zone &&
-            PlayerOwned == other.PlayerOwned && Owners.SequenceEqual(other.Owners);
+            PlayerOwned == other.PlayerOwned && PublicAccess == other.PublicAccess && Owners.SequenceEqual(other.Owners);
     }
     private static readonly FieldInfo Registered = AccessTools.Field(typeof(MapZone), "registered");
     private static readonly FieldInfo ActiveConfrontation = AccessTools.Field(typeof(RoutineArgument_SeekPlayerAndTalk), "confrontation");
@@ -117,7 +117,7 @@ internal static class PropertyController
                         var owners = rule.Owners.Select(n => npcNames.TryFindNPC(n, out int id) ? (NPCName?)id : null)
                             .Where(n => n.HasValue).Select(n => n!.Value).Distinct().OrderBy(n => (int)n).ToArray();
                         // Keep explicit transfers authoritative even when an NPC owner is absent.
-                        area = new Area(PropertyNames.Normalize(rule.Name), PropertyNames.Normalize(label), owners, rule.PlayerOwned);
+                        area = new Area(PropertyNames.Normalize(rule.Name), PropertyNames.Normalize(label), owners, rule.PlayerOwned, rule.PublicAccess);
                     }
                     else if (VanillaProperties.Contains(label))
                     {
@@ -229,11 +229,19 @@ internal static class PropertyController
     internal static bool CanPlayerAccess(Vector2Int position) => TryOwners(position, out var owners) &&
         (PlayerOwns(position) || HasAccess(owners));
 
+    // Public entry is separate from permission to build, sleep, or take furniture.
+    internal static bool IsPublic(Vector2Int position)
+    {
+        Refresh();
+        return Plugin.EnabledSetting.Value && !SerializationManager.loadingSave &&
+            tiles.TryGetValue(position, out var area) && area.PublicAccess;
+    }
+
     internal static IReadOnlyList<PropertyRule> KnownProperties()
     {
         Refresh();
         var result = tiles.Values.GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new PropertyRule { Name = g.Key, Owners = g.First().Owners.Select(DisplayName).ToList(), PlayerOwned = g.First().PlayerOwned })
+            .Select(g => new PropertyRule { Name = g.Key, Owners = g.First().Owners.Select(DisplayName).ToList(), PlayerOwned = g.First().PlayerOwned, PublicAccess = g.First().PublicAccess })
             .ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
         // Unmatched zones must remain selectable so the player can diagnose a name
         // mismatch or assign explicit owners instead of seeing a missing property.
@@ -243,7 +251,7 @@ internal static class PropertyController
             if (!result.ContainsKey(zone)) result[zone] = new PropertyRule { Name = zone };
         foreach (var rule in PropertyStore.AllRules) result[rule.Name] = rule;
         return result.Values.Select(r => PropertyStore.Match(r.Name) is { } effective
-            ? new PropertyRule { Name = r.Name, Owners = effective.Owners.ToList(), PlayerOwned = effective.PlayerOwned } : r)
+            ? new PropertyRule { Name = r.Name, Owners = effective.Owners.ToList(), PlayerOwned = effective.PlayerOwned, PublicAccess = effective.PublicAccess } : r)
             .OrderBy(r => r.Name).ToArray();
     }
 
@@ -312,6 +320,10 @@ internal static class PropertyController
              PropertyStore.AllRules.Any(r => !Belongs(r.Name, source) && Belongs(r.Name, destination))))
             throw new InvalidOperationException("The new property name is already used. Give this property a distinct name first.");
         var beforeRules = PropertyStore.Rules.ToArray();
+        bool publicAccess = PropertyStore.Match(source)?.PublicAccess ?? false;
+        var roomAccess = moving.Select(entry => PropertyNames.Normalize(entry.name)).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name.Length).Select(name => (name, isPublic: PropertyStore.Match(name)?.PublicAccess ?? false)).ToArray();
+        var newOwners = toPlayer ? Array.Empty<string>() : new[] { target };
         try
         {
             foreach (var entry in moving)
@@ -319,8 +331,17 @@ internal static class PropertyController
                 string oldName = PropertyNames.Normalize(entry.name);
                 entry.zone.SetZoneName(destination + oldName.Substring(source.Length));
             }
-            PropertyStore.SaveRule(destination, toPlayer ? Array.Empty<string>() : new[] { target }, source,
-                playerOwned: toPlayer, transferSubareas: true);
+            PropertyStore.SaveRule(destination, newOwners, source,
+                playerOwned: toPlayer, transferSubareas: true, publicAccess: publicAccess, refresh: false);
+            // Transfer every room's ownership, preserving its public/private door policy.
+            // Apply all exceptions before refreshing so a private door never briefly
+            // inherits its public parent's policy and loses its existing lock.
+            foreach (var room in roomAccess)
+            {
+                string renamedRoom = destination + room.name.Substring(source.Length);
+                if ((PropertyStore.Match(renamedRoom)?.PublicAccess ?? false) != room.isPublic)
+                    PropertyStore.SaveRule(renamedRoom, newOwners, playerOwned: toPlayer, publicAccess: room.isPublic, refresh: false);
+            }
         }
         catch
         {
@@ -428,6 +449,7 @@ internal static class PropertyController
             case Door door:
                 if (door.owners == null || !door.owners.SequenceEqual(owners))
                     door.owners = owners.ToList();
+                if (area.PublicAccess) door.isLocked = false;
                 break;
             case Bed bed:
                 // Native Bed has one owner slot. Preserve a current owner who belongs to the group;

@@ -1,4 +1,4 @@
-# Named NPC Property 1.2.0
+# Named NPC Property 1.3.0
 
 [Download the latest release](https://github.com/Silverpine-Modding/Silverpine-Saelac-NamedNPCProperty/releases/latest)
 
@@ -8,11 +8,12 @@ Transfer property by replacing the owner name on its tiles, with immediate
 updates to NPC or player access. Custom doors support local zone-based knocking.
 Overnight invitations from any co-owner cover the shared property's beds.
 Keep ownership in one save, or define global family mappings shared across saves.
+Mark selected properties public to keep their doors unlocked while retaining NPC ownership.
 
 ## Requirements and installation
 
 - Silverpine 1.7.3 and BepInEx 5.
-- [Modding Tools 1.10.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases). Built against 1.10.2.
+- [Modding Tools 1.10.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases). Built against 1.13.1.
 - Close Silverpine and extract the release ZIP's `NamedNPCProperty` folder into
   `BepInEx/plugins/`. Alternatively, place the standalone `NamedNPCProperty.dll`
   and this README in `BepInEx/plugins/NamedNPCProperty/`.
@@ -94,7 +95,7 @@ Use a distinct name for a new building you want to manage independently.
 
 Preserved locations remain in **Detected properties**. Selecting one explains
 that its ownership is controlled by the game; an empty mod owner selection
-does not mean the underlying vanilla property is unowned. **Apply owners** or
+does not mean the underlying vanilla property is unowned. **Apply property settings** or
 **Transfer + rename tiles** deliberately overrides preservation for matching
 tiles. These actions affect all tiles with that property name, including its
 subareas. Removing the explicit mapping restores native handling if the tiles
@@ -123,9 +124,9 @@ want those eligible doors unlocked, including any you intentionally left locked.
 4. Check every NPC who should own the property, optionally including **Player**.
    The text field above the
    checkboxes filters the NPC list.
-5. Select **Apply owners**, then save your game.
+5. Select **Apply property settings**, then save your game.
 
-Give the property's tiles that zone name using your tile editor. **Apply owners**
+Give the property's tiles that zone name using your tile editor. **Apply property settings**
 sets the matching rule while keeping existing tile names. Subareas such as
 `Redmere Family House - Kitchen` inherit the mapping. A more specific mapping
 such as `Redmere Family House - Guest Wing` can have different owners.
@@ -140,12 +141,45 @@ you type. It matches partial property names without regard to capitalization;
 **Clear** restores the complete list. This filter is separate from NPC search
 and the editable property tile name.
 
+The menu occupies almost the entire scaled screen. Separate columns hold the
+property list, property settings, and owners, each with its own scrolling area.
+Both lists remain searchable; selected properties are highlighted, and **Close**
+stays at the top. Modding Tools scales the interface to the game's resolution.
+
 **This save** mappings are stored **inside the current world's save**, using an invisible
 data prefab registered through Modding Tools. They do not apply to unrelated
 saves. NPC tags are saved by full display name; if an NPC is renamed, update
 their tag. Missing or ambiguous NPC names do not acquire ownership. Save the
 game after editing mappings. Automatic `NPC Name - Property` rules need no
 additional mapping data.
+
+### Public properties and private rooms
+
+Select a property, keep or choose its owners, and enable **Public property: keep
+doors unlocked**. Click **Apply property settings** for this save or **Save global
+settings** for all saves.
+
+- Doors on matching tiles unlock immediately and stay unlocked. Native
+  `LockOwnedDoors` and `LockAllDoors` attempts leave those doors unlocked.
+- Owners remain assigned. Public entry does not grant building/deconstruction,
+  bed, furniture, or permanent key access. Those permissions keep their existing rules.
+- Entering a public door does not trigger the native private-space accusation.
+- Doors still open and close normally; public access does not hold them open.
+- All matching door tiles are public, including an explicitly mapped door with a
+  special item-key requirement. The key field itself is not changed.
+- Turning public access off permits normal locking again. It does not immediately
+  lock the doors; the owner can lock them through their usual routine.
+
+Public status follows the same scope and subarea precedence as ownership. For
+example, map `Eveline - Shop` to Eveline with public access on, then create
+`Eveline - Shop - Bedroom` with Eveline as owner and public access off. Label
+the bedroom door's tile with that bedroom zone. In the same scope, the bedroom
+rule overrides the public parent. A save-specific parent still overrides global
+subareas; create private exceptions in that save's scope when using a local parent.
+
+Existing saves and global files default to private access. Vanilla buildings
+retain their original handling unless deliberately mapped. Public settings
+apply only to the property names you configure, without changing NPC routines.
 
 ### Global family ownership across saves
 
@@ -155,7 +189,7 @@ such as the Redmeres:
 1. Select an existing property or **New mapping**.
 2. Enter the shared zone name, for example `Redmere Family House`.
 3. Select each family member by their full NPC display name.
-4. Select **Save global owners**. The mapping is saved immediately and applies
+4. Select **Save global settings**. The mapping is saved immediately and applies
    to matching tiles in every save using this game installation.
 
 Subareas such as `Redmere Family House - Kitchen` inherit the family owners.
@@ -195,13 +229,16 @@ archives do not contain or replace this file. It can also be edited by hand:
     {
       "name": "Example Family House",
       "owners": ["First NPC Full Name", "Second NPC Full Name"],
-      "playerOwned": false
+      "playerOwned": false,
+      "publicAccess": false
     }
   ]
 }
 ```
 
-Replace the example names with actual NPC display names. After manual edits,
+Replace the example names with actual NPC display names. Set `publicAccess` to
+`true` to keep the property's doors unlocked; omitting it defaults to `false`.
+After manual edits,
 choose **Overview > Reload global mappings from JSON**, reload a world, or
 restart the game. Invalid JSON retains the previously loaded mappings and shows
 an error; editor actions will not overwrite an invalid file. Global writes use
@@ -243,9 +280,14 @@ an authorized owner can unlock them when opening them.
 Transfers save an authoritative owner mapping along with the renamed tiles.
 They affect only the loaded world, including when the previous owners came
 from a global family mapping. The global JSON remains unchanged.
+Transfers preserve public/private settings on the transferred tiles, including
+room exceptions, while assigning every transferred room to the recipient.
+Apply changes to the public checkbox separately before transferring; the transfer
+button uses the property's saved access settings.
 You can also transfer automatically named tiles manually by replacing their
-owner prefix in your tile editor. **Apply owners** remains available for shared
-ownership. Version 1.0.x mappings load in 1.1.x without acquiring player ownership.
+owner prefix in your tile editor. **Apply property settings** remains available for shared
+ownership. Version 1 and 2 world mapping data load in version 3 without acquiring
+public access; earlier NPC-only data also retains its original player permissions.
 
 ## Keys, doors, beds, and building
 
@@ -253,7 +295,8 @@ ownership. Version 1.0.x mappings load in 1.1.x without acquiring player ownersh
   lock routines use that owner list. Managed door unlocking checks the current
   owners, including after a transfer; authorized players can open locked doors.
   The plugin does not impose a new lock schedule. Use the NPC's normal
-  lock/unlock routine arguments to control when doors are locked.
+  lock/unlock routine arguments to control when private doors are locked.
+  Explicit public properties keep their doors unlocked regardless of those routines.
 - Custom NPCs with any named property become eligible for the **existing
   key-giving event at relationship 80**, checked at the beginning of each
   in-game day. The NPC must subsequently reach the player and start the event.
@@ -408,7 +451,7 @@ dotnet build 'Plugin Development/NamedNPCProperty/Tests/NamedNPCProperty.Tests.c
 dotnet 'Plugin Development/NamedNPCProperty/Tests/bin/Release/net9.0/NamedNPCProperty.Tests.dll'
 ```
 
-The **331 automated checks** execute the actual ownership controller, name
+The **361 automated checks** execute the actual ownership controller, name
 matcher, transfer, door and sleepover handlers, mapping codec, and metadata store against
 a small simulated world. They cover owner/key changes, rollback, player rights,
 shared owners, version 1 save migration, and local knock boundaries. Sleepover
@@ -429,6 +472,10 @@ layouts across registration orders, and owner/player-access boundaries.
 Global mapping checks cover JSON roundtrips, family/subarea ownership, scope
 precedence, world changes, local transfers, missing/duplicate names, native
 protection, invalid files, failed writes, and manual JSON edits.
+Public-access tests run the unmodified exported native `RoutineArgument_LockAllDoors`
+against shared public/private rooms, check entry versus ownership permissions,
+preserve access settings through transfers and rollback, and verify legacy save
+and JSON migration, disabled/loading behavior, and compiled door-patch connections.
 These are automated regression/compatibility checks, not a live Unity playtest.
 
 Recommended in-game check: label a small property with a bed and door, assign two

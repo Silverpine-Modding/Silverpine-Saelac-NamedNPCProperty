@@ -253,7 +253,7 @@ using (var stream = new MemoryStream())
     stream.Position = 0;
     using var reader = new BinaryReader(stream);
     var roundTrip = PropertyRule.Read(reader);
-    Check(roundTrip.Single(r => r.Name == moved).PlayerOwned && roundTrip.Single(r => r.Name == moved).Owners.Count == 0, "version 2 world metadata preserves player ownership with no NPC sentinel");
+    Check(roundTrip.Single(r => r.Name == moved).PlayerOwned && roundTrip.Single(r => r.Name == moved).Owners.Count == 0, "world metadata preserves player ownership with no NPC sentinel");
     PropertyStore.RestoreRules(roundTrip); PropertyController.Reset(); Refresh();
     Check(PropertyController.PlayerOwns(new(61, 60)) && transferBed.owner == NPCName.None, "saved player ownership reconstructs room and bed rights after a controller reset");
 }
@@ -597,6 +597,7 @@ Check(Plot.allPlots.Contains(oldPlot) && oldPlot.bounds.xMin == -5 && oldPlot.bo
     "compacting generated plots never rewrites a native plot's bounds");
 
 GlobalPropertyChecks.Run(Check);
+PublicPropertyChecks.Run(Check);
 
 // Verify compatibility against the installed game's metadata; no Unity process is launched.
 string root = Directory.GetCurrentDirectory();
@@ -618,6 +619,9 @@ Check(Native("Door").Fields.Any(f => f.Name == "keyItem" && f.FieldType.FullName
 Check(Native("Door").Methods.Single(m => m.Name == "TryLock").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "owners") &&
     Native("RoutineArgument_LockAllDoors").Methods.Single(m => m.Name == "OnArrivedAtInitialRoutineTargetPosition").Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "TryLock"),
     "native bulk locking uses the door owner list preserved by the regression scenario");
+Check(Native("PathfindingEntity").Methods.Where(m => m.HasBody).Concat(Native("PathfindingEntity").NestedTypes.SelectMany(t => t.Methods).Where(m => m.HasBody))
+    .Any(m => m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.DeclaringType.Name == "Door" && call.Name == "TryLock")),
+    "native pathing door locks use the same TryLock entry point as arrival locks");
 Check(Native("RoutineArgument_SeekPlayerAndTalk").Fields.Any(f => f.Name == "confrontation") && Native("NPCRoutineExecutor").Methods.Any(m => m.Name == "GetCurrentAndPreOverrideRoutines"), "native active-event metadata supports duplicate prevention");
 Check(Native("Confrontation_GiveKeys").Methods.Single(m => m.Name == "OnBeforeDialogBegins").Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "UnlockPlot"), "native key-giving event still calls plot unlock");
 Check(Native("Bed").Methods.Single(m => m.Name == "OnInteract").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "remainingFreeForUseHours"), "native bed interaction supports temporary invitation access");
@@ -649,6 +653,10 @@ Check(new[] { "GlobalProperties", "PropertyStore" }.All(t => editorCalls.Any(m =
     "property editor connects save and remove actions to both ownership scopes");
 Check(pluginType.Methods.Where(m => m.Name is "OnDestroy" or "OnDisable").All(m => m.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().All(c => !c.Name.StartsWith("Unpatch") && !c.Name.StartsWith("remove_") && c.Name != "Reset")), "bootstrap host destruction does not remove persistent hooks, patches, or property state");
 Check(plugin.MainModule.Types.Single(t => t.Name == "PropertyWindow").BaseType.Name == "ModToolBehaviour", "temporary window delegates session lifecycle to ModToolBehaviour");
+Check(plugin.MainModule.Types.Single(t => t.Name == "PublicDoorLockPatch").Methods.Single(m => m.Name == "Prefix").Body.Instructions.Any(i =>
+    i.Operand is MethodReference m && m.DeclaringType.Name == "PropertyDoors" && m.Name == "AllowLock"), "compiled public-door patch prevents native lock attempts through the tested policy");
+Check(plugin.MainModule.Types.Single(t => t.Name == "OwnedDoorEntryPatch").Methods.Single(m => m.Name == "Prefix").Body.Instructions.Any(i =>
+    i.Operand is MethodReference m && m.DeclaringType.Name == "PropertyController" && m.Name == "IsPublic"), "public door entry skips private-space accusations");
 Check(plugin.MainModule.Types.Single(t => t.Name == "PropertyStore").Methods.Single(m => m.Name == "Register").Body.Instructions.Any(i =>
     i.Operand is MethodReference m && m.DeclaringType.Name == "SerializablePrefabs" && m.Name == "Register"), "compiled persistence uses the documented Modding Tools prefab API");
 Check(plugin.MainModule.Types.Single(t => t.Name == "PropertyDoors").Methods.Single(m => m.Name == "Knock").Body.Instructions.Any(i =>

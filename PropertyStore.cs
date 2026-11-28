@@ -44,7 +44,7 @@ public sealed class PropertyStore : MonoBehaviour, ISerializableMonoBehavior
     internal static void ForgetWorld() => instance = null;
 
     internal static void SaveRule(string label, IEnumerable<string> owners, string? previousName = null,
-        bool playerOwned = false, bool transferSubareas = false)
+        bool playerOwned = false, bool transferSubareas = false, bool publicAccess = false, bool refresh = true)
     {
         if (WorldInfoManager.Instance == null || Player.Instance == null || SerializationManager.loadingSave)
             throw new InvalidOperationException("Load a world before editing property owners.");
@@ -66,9 +66,9 @@ public sealed class PropertyStore : MonoBehaviour, ISerializableMonoBehavior
             (transferSubareas && PropertyNames.Normalize(r.Name).StartsWith(name + " - ", StringComparison.OrdinalIgnoreCase)) ||
             (transferSubareas && previousName != null && PropertyNames.Normalize(r.Name).StartsWith(PropertyNames.Normalize(previousName) + " - ", StringComparison.OrdinalIgnoreCase)) ||
             (previousName != null && string.Equals(r.Name, previousName, StringComparison.OrdinalIgnoreCase)));
-        instance.rules.Add(new PropertyRule { Name = name, Owners = selected, PlayerOwned = playerOwned });
+        instance.rules.Add(new PropertyRule { Name = name, Owners = selected, PlayerOwned = playerOwned, PublicAccess = publicAccess });
         PropertyController.Dirty = true;
-        PropertyController.Refresh();
+        if (refresh) PropertyController.Refresh();
     }
 
     internal static void DeleteRule(string label)

@@ -10,6 +10,12 @@ internal static class PropertyDoors
     internal const int KnockRange = 12, BangRange = 24;
     private static readonly System.Reflection.FieldInfo KeyItem = AccessTools.Field(typeof(Door), "keyItem");
 
+    internal static bool AllowLock(Door door)
+    {
+        PropertyController.SyncObject(door);
+        return !PropertyController.IsPublic(door.transform.GetVector2IntPosition());
+    }
+
     internal static Door[] RepairableVanillaDoors()
     {
         if (WorldInfoManager.Instance == null || Player.Instance == null || SerializationManager.loadingSave)
@@ -35,6 +41,7 @@ internal static class PropertyDoors
     internal static bool CanPlayerOpen(Door door)
     {
         if (!PropertyController.TryOwners(door.transform.GetVector2IntPosition(), out _)) return false;
+        if (PropertyController.IsPublic(door.transform.GetVector2IntPosition())) return true;
         if (PropertyController.CanPlayerAccess(door.transform.GetVector2IntPosition())) return true;
         string key = KeyItem.GetValue(door) as string ?? "";
         return !string.IsNullOrEmpty(key) && Player.Instance.worldInventory.inventory.GetItemWithPredicate(i => i.name == key) != null;
