@@ -1,5 +1,3 @@
-using System;
-
 namespace NamedNPCProperty;
 
 internal static class VanillaProperties
@@ -19,8 +17,7 @@ internal static class VanillaProperties
     {
         string name = PropertyNames.Normalize(label);
         foreach (string native in Names)
-            if (name.Equals(native, StringComparison.OrdinalIgnoreCase) ||
-                name.StartsWith(native + " - ", StringComparison.OrdinalIgnoreCase)) return true;
+            if (PropertyNames.BelongsTo(name, native)) return true;
         return false;
     }
 }

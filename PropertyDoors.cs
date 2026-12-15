@@ -40,25 +40,37 @@ internal static class PropertyDoors
 
     internal static bool CanPlayerOpen(Door door)
     {
-        if (!PropertyController.TryOwners(door.transform.GetVector2IntPosition(), out _)) return false;
+        if (door == null || !door.gameObject.activeInHierarchy || !PropertyController.TryOwners(door.transform.GetVector2IntPosition(), out _)) return false;
         if (PropertyController.IsPublic(door.transform.GetVector2IntPosition())) return true;
         if (PropertyController.CanPlayerAccess(door.transform.GetVector2IntPosition())) return true;
         string key = KeyItem.GetValue(door) as string ?? "";
-        return !string.IsNullOrEmpty(key) && Player.Instance.worldInventory.inventory.GetItemWithPredicate(i => i.name == key) != null;
+        return !string.IsNullOrEmpty(key) && Player.Instance.worldInventory?.inventory?.GetItemWithPredicate(i => i != null && i.name == key) != null;
     }
 
-    internal static bool MayUnlock(Door door, GameObject caller)
+    internal static bool MayUnlock(Door door, GameObject caller) => MayUnlock(door, caller, out _);
+
+    internal static bool MayUnlock(Door door, GameObject caller, out bool managed)
     {
         PropertyController.SyncObject(door);
+        managed = door != null && door.gameObject.activeInHierarchy && PropertyController.TryOwners(door.transform.GetVector2IntPosition(), out _);
+        return managed && Authorized(door!, caller);
+    }
+
+    private static bool Authorized(Door door, GameObject caller)
+    {
+        if (caller == null) return false;
         if (caller == Player.Instance.gameObject) return CanPlayerOpen(door);
-        return caller != null && caller.TryGetComponent<NeuralNPC>(out var npc) && door.owners.Contains(npc.npcName);
+        return caller.TryGetComponent<NeuralNPC>(out var npc) && door.owners != null && door.owners.Contains(npc.npcName);
     }
 
     internal static void BeforeOpen(Door door, GameObject caller)
     {
+        // Door.Deserialize opens saved doors with the door itself as caller.
+        // Its saved owner list has not been read yet, so wait for the read hook.
+        if (caller == door.gameObject) return;
         PropertyController.SyncObject(door);
-        if (!PropertyController.TryOwners(door.transform.GetVector2IntPosition(), out _) || !door.isLocked || door.IsOpen) return;
-        if (MayUnlock(door, caller)) door.isLocked = false;
+        if (door.isLocked && !door.IsOpen && door.gameObject.activeInHierarchy &&
+            PropertyController.TryOwners(door.transform.GetVector2IntPosition(), out _) && Authorized(door, caller)) door.isLocked = false;
     }
 
     internal static void ShowKnockDialog(Door door)
@@ -77,7 +89,7 @@ internal static class PropertyDoors
 
     private static bool CanUse(Door door)
     {
-        if (door == null || Player.Instance == null || SerializationManager.loadingSave) return false;
+        if (door == null || !door.gameObject.activeInHierarchy || Player.Instance == null || SerializationManager.loadingSave) return false;
         var doorPosition = door.transform.GetVector2IntPosition();
         var playerPosition = Player.Instance.transform.GetVector2IntPosition();
         if (Math.Abs(doorPosition.x - playerPosition.x) > 1 || Math.Abs(doorPosition.y - playerPosition.y) > 1)
@@ -85,7 +97,7 @@ internal static class PropertyDoors
         if (!PropertyController.TryOwners(doorPosition, out _))
         { DialogBox.Instance.DisplayTextNoDialog("The property's ownership changed. Interact with the door again."); return false; }
         PropertyController.SyncObject(door);
-        return true;
+        return door.isLocked && !door.IsOpen;
     }
 
     internal static void Knock(Door door, bool bang)

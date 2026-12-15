@@ -103,6 +103,7 @@ internal static class GlobalPropertyChecks
             int validCount = GlobalProperties.Rules.Count;
             string[] invalidFiles = {
                 "{ broken", "null", "{}", "{\"version\":2,\"properties\":[]}", "{\"version\":1,\"properties\":null}",
+                "{\"version\":1,\"properties\":[]} trailing", "{\"version\":1,\"properties\":[]}{}",
                 "{\"version\":1,\"properties\":[null]}", "{\"version\":1,\"properties\":[{\"name\":\"X\"}]}",
                 "{\"version\":1,\"properties\":[{\"name\":\"X\",\"owners\":null}]}",
                 "{\"version\":1,\"properties\":[{\"name\":\"X\",\"owners\":[\"\"]}]}",

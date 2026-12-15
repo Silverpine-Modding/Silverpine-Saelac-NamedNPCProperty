@@ -4,6 +4,7 @@ using UnityEngine;
 
 try
 {
+if (args.Contains("--benchmark")) { PropertyPerformance.Run(); return; }
 int passed = 0;
 void Check(bool condition, string description)
 {
@@ -101,13 +102,13 @@ Check(PropertyController.TryOwner(new(30, 30), out _) && PropertyController.HasA
 
 var reapplyDoor = PropertyController.BeforeSerialize(door);
 Check(door.owners.Count == 0, "save/export sees original door ownership");
-reapplyDoor!();
+reapplyDoor.Restore();
 Check(door.owners.Single() == NPCName.Hayden, "runtime owner restored after serialization");
 var reapplyBed = PropertyController.BeforeSerialize(bed);
 Check(bed.owner == NPCName.None, "save/export does not bake derived bed ownership");
-reapplyBed!();
+reapplyBed.Restore();
 Check(bed.owner == NPCName.Hayden, "bed runtime owner restored after serialization");
-var reapplyChair = PropertyController.BeforeSerialize(chair); reapplyChair!();
+var reapplyChair = PropertyController.BeforeSerialize(chair); reapplyChair.Restore();
 
 MapZone.Set(10, 10, "Mara Vell - Shed"); Refresh();
 Check(door.owners.SequenceEqual(new[] { NPCName.Custom1 }) && !PropertyController.HasAccess(NPCName.Custom1), "renamed tile transfers to the new NPC without inheriting the old owner's access");
@@ -426,7 +427,7 @@ invitedFrontBed.remainingFreeForUseHours = 7; Refresh();
 Check(invitedFrontBed.remainingFreeForUseHours == 7, "ownership rescans do not renew the overnight timer");
 var restoreSleepBed = PropertyController.BeforeSerialize(invitedFrontBed);
 Check(invitedFrontBed.remainingFreeForUseHours == 7, "saving derived ownership leaves the actual remaining invitation hours available to the native serializer");
-restoreSleepBed!();
+restoreSleepBed.Restore();
 Check(invitedFrontBed.remainingFreeForUseHours == 7 && invitedFrontBed.owner == NPCName.Hayden, "restoring runtime ownership after save preserves the overnight countdown");
 invitedFrontBed.remainingFreeForUseHours = 0; Refresh();
 Check(invitedFrontBed.remainingFreeForUseHours == 0 && !PropertyController.CanPlayerAccess(new(200, 200)), "expired sleep permission is not recreated as permanent access");
@@ -448,6 +449,7 @@ var namingFloor = Put<GrassTileHandler>(-90, -90);
 Action<string> submitFloorName = namingFloor.SubmitName;
 var floorValidation = nativeAreaValidation;
 PropertyNameInput.ExtendFloorValidation("Enter Area Name", ref floorValidation, submitFloorName);
+Check(!floorValidation(null!), "a missing floor input is rejected before invoking the native character predicate");
 Check(!nativeAreaValidation("Hayden - Garage") && floorValidation("Hayden - Garage"), "floor construction accepts an owner/property dash rejected by the native dialog");
 foreach (string areaName in new[] { "Fish's abode", "Fish's Abode - House", "Fish’s Abode – House", "Fish’s Abode — House", "Anne-Marie - House" })
     Check(floorValidation(areaName), "floor naming accepts " + areaName);
@@ -598,9 +600,10 @@ Check(Plot.allPlots.Contains(oldPlot) && oldPlot.bounds.xMin == -5 && oldPlot.bo
 
 GlobalPropertyChecks.Run(Check);
 PublicPropertyChecks.Run(Check);
+AuditChecks.Run(Check);
 
 // Verify compatibility against the installed game's metadata; no Unity process is launched.
-string root = Directory.GetCurrentDirectory();
+string root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../.."));
 using var native = AssemblyDefinition.ReadAssembly(Path.Combine(root, "Silverpine_Data", "Managed", "Assembly-CSharp.dll"));
 TypeDefinition Native(string name) => native.MainModule.Types.Single(t => t.Name == name);
 foreach (var pair in new Dictionary<string, string[]>
@@ -608,11 +611,13 @@ foreach (var pair in new Dictionary<string, string[]>
     ["ActionQueue"] = new[] { "Update" }, ["WorldInfoManager"] = new[] { "Start", "IsOnPlayerOwnedPlot", "IsOnPlot", "UnlockPlot", "GetPlotPredicateGameObjects", "GetPlotPredicatePosition" },
     ["MapZone"] = new[] { "Start", "OnDestroy", "SetZoneName", "RenameZone", "Deserialize" },
     ["SerializationManager"] = new[] { "Load" }, ["Door"] = new[] { "TryLock", "TryUnlock", "OnInteract", "Open", "DisplayKnockDialog", "OnSteppedOn", "Serialize", "Deserialize" },
-    ["Bed"] = new[] { "OnInteract", "Serialize", "Deserialize" }, ["Pickupable"] = new[] { "Serialize", "Deserialize" }, ["WorldItem"] = new[] { "Serialize", "Deserialize" },
+    ["Bed"] = new[] { "OnInteract", "Serialize", "Deserialize" }, ["Pickupable"] = new[] { "Serialize", "Deserialize" }, ["WorldItem"] = new[] { "Awake", "Serialize", "Deserialize" },
     ["UpperNotificationUI"] = new[] { "OneOff" }, ["TextInputUI"] = new[] { "Open" }
 })
     Check(pair.Value.All(name => Native(pair.Key).Methods.Count(m => m.Name == name) == 1), "installed game exposes unambiguous patch targets for " + pair.Key);
 Check(Native("MapZone").Fields.Any(f => f.Name == "registered" && f.IsStatic), "native map-zone registry is available");
+Check(Native("Turfs").Methods.Any(m => m.Name == "TryGetTurfGameObjects" && m.Parameters.Count == 2 && m.Parameters[1].IsOut) &&
+    Native("Inventory").Fields.Any(f => f.Name == "items" && f.IsPublic), "the installed game exposes the turf and inventory collections used by batch refresh");
 Check(Native("TextInputUI").Methods.Single(m => m.Name == "Open").Parameters.Select(p => p.Name).SequenceEqual(new[] { "labelText", "validateCallback", "submitCallback", "allowClosing" }), "native text-input arguments support the scoped floor-validator patch");
 Check(Native("GrassTileHandler").Methods.Any(m => m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == "SetZoneName")), "native area submission is an instance callback on GrassTileHandler");
 Check(Native("Door").Fields.Any(f => f.Name == "keyItem" && f.FieldType.FullName == "System.String"), "native named-key field remains compatible with managed doors");
@@ -639,6 +644,10 @@ var patchTargets = plugin.MainModule.Types.SelectMany(t => t.CustomAttributes).W
     .SelectMany(a => a.ConstructorArguments).Where(a => a.Value is TypeReference).Select(a => ((TypeReference)a.Value).Name).ToArray();
 Check(patchTargets.All(t => !t.StartsWith("NPCFunction") && !forbidden.Contains(t)), "compiled plugin does not patch base NPC functions, routines, key-giving event, or NPC key scheduler");
 var pluginType = plugin.MainModule.Types.Single(t => t.Name == "Plugin");
+Check(plugin.MainModule.Types.Single(t => t.Name == "WorldItemSpawnPatch").Methods.Single(m => m.Name == "Postfix").Body.Instructions.Any(i =>
+    i.Operand is MethodReference m && m.Name == "TrackItem"), "new world items enter the tracked set through the compiled Awake hook");
+Check(plugin.MainModule.Types.Single(t => t.Name == "SaveOwnershipPatch").Methods.Single(m => m.Name == "Finalizer").Body.Instructions.Any(i =>
+    i.Operand is MethodReference m && m.Name == "Restore"), "the compiled save finalizer restores runtime ownership even if serialization throws");
 Check(pluginType.CustomAttributes.Any(a => a.AttributeType.Name == "BepInDependency" && a.ConstructorArguments.Any(v => Equals(v.Value, "Saelac.Silverpine.ModdingTools"))), "plugin declares the documented Modding Tools hard dependency");
 var awakeCalls = pluginType.Methods.Single(m => m.Name == "Awake").Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
 Check(awakeCalls.Any(m => m.Name == "RegisterSession" && m.DeclaringType.Name == "ModdingToolsMenu") && awakeCalls.Any(m => m.Name == "RegisterSession" && m.DeclaringType.Name == "InventoryModTools"), "Awake registers main-menu and inventory sessions through the framework");

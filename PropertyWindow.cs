@@ -23,6 +23,14 @@ public sealed class PropertyWindow : ModToolBehaviour
     private string? previousName;
     private readonly HashSet<string> selectedOwners = new(StringComparer.OrdinalIgnoreCase);
     private Vector2 ruleScroll, ownerScroll, detailsScroll;
+    private WorldInfoManager? editorWorld;
+    private int rosterRevision = -1;
+    private string[] npcNames = Array.Empty<string>();
+    private readonly Dictionary<string, int> npcCounts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> removedOwners = new();
+    private IReadOnlyList<PropertyRule>? displayedRules;
+    private string filter = "";
+    private (string name, string caption)[] visibleProperties = Array.Empty<(string, string)>();
 
     internal static void Open(ModToolSession session)
     {
@@ -32,6 +40,7 @@ public sealed class PropertyWindow : ModToolBehaviour
             root = new GameObject("Named NPC Property Settings");
             var window = root.AddComponent<PropertyWindow>();
             window.AttachSession(session);
+            window.nextSummary = Time.unscaledTime + 2f;
             window.summary = PropertyController.Summary();
             window.repairableDoorCount = PropertyDoors.RepairableVanillaDoors().Length;
         }
@@ -52,7 +61,7 @@ public sealed class PropertyWindow : ModToolBehaviour
     private void Update()
     {
         if (Input.GetKeyDown(KeyCode.Escape)) { Close(); return; }
-        if (Time.unscaledTime < nextSummary) return;
+        if (editing || Time.unscaledTime < nextSummary) return;
         nextSummary = Time.unscaledTime + 2f;
         summary = PropertyController.Summary();
         repairableDoorCount = PropertyDoors.RepairableVanillaDoors().Length;
@@ -121,7 +130,11 @@ public sealed class PropertyWindow : ModToolBehaviour
         if (repairMessage.Length > 0) GUILayout.Label(repairMessage, label!);
         GUILayout.Space(18);
         if (GUILayout.Button("Reload global mappings from JSON", button!, GUILayout.Height(52)))
+        {
             GlobalProperties.ReloadSafely();
+            if (previousName != null) SelectProperty(previousName);
+            summary = PropertyController.Summary();
+        }
         GUILayout.Label(GlobalProperties.Status, label!);
         GUILayout.Space(18);
         GUILayout.Label(summary, label!);
@@ -136,6 +149,14 @@ public sealed class PropertyWindow : ModToolBehaviour
             GUILayout.FlexibleSpace();
             return;
         }
+        if (!ReferenceEquals(editorWorld, WorldInfoManager.Instance))
+        {
+            ClearEditor();
+            editorWorld = WorldInfoManager.Instance;
+            propertySearch = "";
+            ruleScroll = Vector2.zero;
+            rosterRevision = -1;
+        }
         GUILayout.BeginHorizontal();
         if (GUILayout.Button(editingGlobal ? "This save" : "This save (selected)", !editingGlobal ? selectedButton! : button!, GUILayout.Height(48))) SetScope(false);
         if (GUILayout.Button(editingGlobal ? "Global: all saves (selected)" : "Global: all saves", editingGlobal ? selectedButton! : button!, GUILayout.Height(48))) SetScope(true);
@@ -144,9 +165,21 @@ public sealed class PropertyWindow : ModToolBehaviour
             ? "Global settings apply across saves. Save-specific mappings take priority, including over global subareas."
             : "Settings apply to this world. Save your game to keep changes. Select a property, its owners, and its door access.", label!);
         GUILayout.Space(12);
-        var npcs = NeuralNPC.neuralNPCs.Values.Where(n => n != null && n.npcName != NPCName.None &&
-            (!n.IsCustomNPC() || n.GetComponent<CustomNPCHandler>() != null)).Select(n => n.GetFinalName())
-            .Where(n => !string.IsNullOrWhiteSpace(n)).GroupBy(PropertyNames.Normalize, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key).ToArray();
+        var rules = PropertyController.KnownProperties(editingGlobal);
+        if (rosterRevision != PropertyController.Revision)
+        {
+            npcCounts.Clear();
+            foreach (var npc in NeuralNPC.neuralNPCs.Values)
+            {
+                if (npc == null || npc.npcName == NPCName.None || (npc.IsCustomNPC() && npc.GetComponent<CustomNPCHandler>() == null)) continue;
+                string name = PropertyNames.Normalize(npc.GetFinalName());
+                if (name.Length == 0) continue;
+                npcCounts.TryGetValue(name, out int count);
+                npcCounts[name] = count + 1;
+            }
+            npcNames = npcCounts.Keys.OrderBy(n => n).ToArray();
+            rosterRevision = PropertyController.Revision;
+        }
 
         GUILayout.BeginHorizontal(GUILayout.ExpandHeight(true));
         GUILayout.BeginVertical(section!, GUILayout.Width(520), GUILayout.ExpandHeight(true));
@@ -163,14 +196,19 @@ public sealed class PropertyWindow : ModToolBehaviour
         GUILayout.EndHorizontal();
         if (GUILayout.Button("New mapping", button!, GUILayout.Height(44))) ClearEditor();
         ruleScroll = GUILayout.BeginScrollView(ruleScroll, GUILayout.ExpandHeight(true));
-        string propertyQuery = propertySearch.Trim();
-        var visibleProperties = PropertyController.KnownProperties()
-            .Where(r => propertyQuery.Length == 0 || r.Name.IndexOf(propertyQuery, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
+        if (!ReferenceEquals(displayedRules, rules) || filter != propertySearch)
+        {
+            filter = propertySearch;
+            displayedRules = rules;
+            string query = PropertyNames.Normalize(filter);
+            visibleProperties = rules.Where(r => query.Length == 0 || r.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+                .Select(r => (r.Name, r.PublicAccess ? r.Name + "\nPublic doors" : r.Name)).ToArray();
+        }
         if (visibleProperties.Length == 0) GUILayout.Label("No properties match this search.", label!);
         foreach (var rule in visibleProperties)
-            if (GUILayout.Button(rule.Name + (rule.PublicAccess ? "\nPublic doors" : ""),
-                string.Equals(previousName, rule.Name, StringComparison.OrdinalIgnoreCase) ? selectedButton! : button!,
-                GUILayout.MinHeight(56))) SelectProperty(rule.Name);
+            if (GUILayout.Button(rule.caption,
+                string.Equals(previousName, rule.name, StringComparison.OrdinalIgnoreCase) ? selectedButton! : button!,
+                GUILayout.MinHeight(56))) SelectProperty(rule.name);
         GUILayout.EndScrollView();
         GUILayout.EndVertical();
         GUILayout.Space(20);
@@ -193,7 +231,7 @@ public sealed class PropertyWindow : ModToolBehaviour
         {
             try
             {
-                if (selectedOwners.Any(n => npcs.Any(g => string.Equals(g.Key, n, StringComparison.OrdinalIgnoreCase) && g.Count() > 1)))
+                if (selectedOwners.Any(n => npcCounts.TryGetValue(n, out int count) && count > 1))
                     throw new InvalidOperationException("An owner has a duplicate NPC name. Give those NPCs distinct names first.");
                 if (editingGlobal) GlobalProperties.SaveRule(propertyName, selectedOwners, previousName, playerOwned: playerOwner, publicAccess: publicAccess);
                 else PropertyStore.SaveRule(propertyName, selectedOwners, previousName, playerOwned: playerOwner, publicAccess: publicAccess);
@@ -220,8 +258,8 @@ public sealed class PropertyWindow : ModToolBehaviour
         }
         if (!editingGlobal) GUILayout.Label("Transfer selects one recipient and renames the tiles. Existing public/private room settings are retained; apply access changes separately.", label!);
         GUILayout.Space(12);
-        var scopeRules = editingGlobal ? GlobalProperties.Rules : PropertyStore.Rules;
-        if (previousName != null && scopeRules.Any(r => r.Name.Equals(previousName, StringComparison.OrdinalIgnoreCase)) &&
+        var scopeRules = editingGlobal ? GlobalProperties.Index : PropertyStore.Index;
+        if (previousName != null && scopeRules.Contains(previousName) &&
             GUILayout.Button(editingGlobal ? "Remove global mapping" : "Remove save mapping", button!, GUILayout.Height(44)))
         {
             try
@@ -249,20 +287,25 @@ public sealed class PropertyWindow : ModToolBehaviour
         playerOwner = GUILayout.Toggle(playerOwner, editingGlobal ? "Player (each save's character)" : "Player (" + Player.Instance.playerName + ")", toggle!, GUILayout.MinHeight(48));
         GUILayout.BeginHorizontal();
         GUILayout.Label("Search", label!, GUILayout.Width(84), GUILayout.Height(40));
-        search = GUILayout.TextField(search, 100, textField!, GUILayout.MinWidth(0), GUILayout.Height(40));
-        if (GUILayout.Button("Clear", button!, GUILayout.Width(80), GUILayout.Height(40))) search = "";
+        string nextSearch = GUILayout.TextField(search, 100, textField!, GUILayout.MinWidth(0), GUILayout.Height(40));
+        if (GUILayout.Button("Clear", button!, GUILayout.Width(80), GUILayout.Height(40))) nextSearch = "";
+        if (search != nextSearch) { search = nextSearch; ownerScroll = Vector2.zero; }
         GUILayout.EndHorizontal();
         ownerScroll = GUILayout.BeginScrollView(ownerScroll, GUILayout.ExpandHeight(true));
-        foreach (var npc in npcs)
+        foreach (string name in npcNames)
         {
-            string name = npc.Key;
             if (search.Length > 0 && name.IndexOf(search, StringComparison.OrdinalIgnoreCase) < 0) continue;
-            if (npc.Count() > 1) { GUILayout.Label(name + " (duplicate name; rename NPC first)", label!); continue; }
-            bool selected = GUILayout.Toggle(selectedOwners.Contains(name), name, toggle!, GUILayout.MinHeight(46));
+            bool wasSelected = selectedOwners.Contains(name);
+            if (npcCounts[name] > 1 && !wasSelected) { GUILayout.Label(name + " (duplicate name)", label!); continue; }
+            bool selected = GUILayout.Toggle(wasSelected, npcCounts[name] > 1 ? name + " (duplicate, deselect to remove)" : name, toggle!, GUILayout.MinHeight(46));
+            if (selected == wasSelected) continue;
             if (selected) selectedOwners.Add(name); else selectedOwners.Remove(name);
         }
-        foreach (string missing in selectedOwners.Where(n => !npcs.Any(g => string.Equals(g.Key, n, StringComparison.OrdinalIgnoreCase))).ToArray())
-            if (!GUILayout.Toggle(true, missing + " (not loaded)", toggle!, GUILayout.MinHeight(46))) selectedOwners.Remove(missing);
+        removedOwners.Clear();
+        foreach (string missing in selectedOwners)
+            if (!npcCounts.ContainsKey(missing) && (search.Length == 0 || missing.IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0) &&
+                !GUILayout.Toggle(true, missing + " (not loaded)", toggle!, GUILayout.MinHeight(46))) removedOwners.Add(missing);
+        foreach (string removed in removedOwners) selectedOwners.Remove(removed);
         GUILayout.EndScrollView();
         GUILayout.EndVertical();
         GUILayout.EndHorizontal();
@@ -272,6 +315,7 @@ public sealed class PropertyWindow : ModToolBehaviour
     {
         if (editingGlobal == global) return;
         editingGlobal = global;
+        ruleScroll = Vector2.zero;
         if (previousName != null) SelectProperty(previousName);
         else ClearEditor();
     }
@@ -280,15 +324,16 @@ public sealed class PropertyWindow : ModToolBehaviour
     {
         previousName = propertyName = PropertyNames.Normalize(name);
         // Show the actual global rule even when a save-specific override hides it.
-        var current = editingGlobal ? PropertyRule.Match(GlobalProperties.Rules, propertyName) : null;
-        current ??= PropertyController.KnownProperties().FirstOrDefault(r => r.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase));
+        var local = PropertyStore.Index.Match(propertyName);
+        var global = GlobalProperties.Index.Match(propertyName);
+        var current = editingGlobal ? global : local ?? global;
+        current ??= PropertyController.KnownProperties(editingGlobal).FirstOrDefault(r => r.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase));
         selectedOwners.Clear();
         if (current != null) selectedOwners.UnionWith(current.Owners);
         playerOwner = current?.PlayerOwned ?? false;
         publicAccess = current?.PublicAccess ?? false;
         message = PropertyController.PropertyStatus(propertyName);
-        var local = PropertyRule.Match(PropertyStore.Rules, propertyName);
-        var global = PropertyRule.Match(GlobalProperties.Rules, propertyName);
+        detailsScroll = ownerScroll = Vector2.zero;
         if (editingGlobal && local != null) message = "This save overrides global owners through: " + local.Name;
         else if (editingGlobal && global != null) message = "Global owners from: " + global.Name;
         else if (!editingGlobal && local != null) message = "Save-specific owners from: " + local.Name;
@@ -299,6 +344,7 @@ public sealed class PropertyWindow : ModToolBehaviour
     {
         previousName = null;
         propertyName = search = message = "";
+        detailsScroll = ownerScroll = Vector2.zero;
         selectedOwners.Clear();
         playerOwner = false;
         publicAccess = false;

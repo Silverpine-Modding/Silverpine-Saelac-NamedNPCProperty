@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
+using System.Text;
 
 namespace NamedNPCProperty;
 
@@ -9,10 +9,31 @@ namespace NamedNPCProperty;
 internal sealed class PropertyNames
 {
     private readonly Dictionary<string, HashSet<int>> names = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Regex Whitespace = new(@"\s+", RegexOptions.Compiled);
+    internal static string Normalize(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        // Avoid a regex and a new string for already canonical map labels.
+        StringBuilder? result = null;
+        bool space = true;
+        for (int i = 0; i < value.Length; i++)
+        {
+            char ch = value[i];
+            bool whitespace = char.IsWhiteSpace(ch);
+            bool skip = whitespace && (space || i == value.Length - 1);
+            char normalized = whitespace ? ' ' : ch switch { '\u2013' or '\u2014' => '-', '\u2019' => '\'', _ => ch };
+            if (skip || normalized != ch) result ??= new StringBuilder(value.Length).Append(value, 0, i);
+            if (!skip) result?.Append(normalized);
+            space = whitespace;
+        }
+        if (result == null) return value;
+        if (result.Length > 0 && result[result.Length - 1] == ' ') result.Length--;
+        return result.ToString();
+    }
 
-    internal static string Normalize(string value) => Whitespace.Replace((value ?? "").Trim()
-        .Replace('\u2013', '-').Replace('\u2014', '-').Replace('\u2019', '\''), " ");
+    internal static bool BelongsTo(string label, string root) =>
+        label.StartsWith(root, StringComparison.OrdinalIgnoreCase) &&
+        (label.Length == root.Length || (label.Length >= root.Length + 3 &&
+         string.CompareOrdinal(label, root.Length, " - ", 0, 3) == 0));
 
     internal void Add(string name, int id)
     {
@@ -33,19 +54,25 @@ internal sealed class PropertyNames
     internal bool TryResolve(string label, out int owner, out bool ambiguous)
     {
         string text = Normalize(label);
-        var matches = new HashSet<int>();
-        foreach (var entry in names)
+        owner = 0;
+        ambiguous = false;
+        bool found = false;
+        // A full name must end at a supported separator. Check every candidate
+        // so overlapping names (including possessives) still fail closed.
+        for (int i = 1; i < text.Length - 2; i++)
         {
-            // Match the entire registered NPC name, then treat the remaining property/room
-            // text as a label. This covers shops, taverns, garages, and custom place names.
-            if (HasPropertyLabel(text, entry.Key + " - ") ||
-                HasPropertyLabel(text, entry.Key + "'s ") ||
-                HasPropertyLabel(text, entry.Key + "' "))
-                matches.UnionWith(entry.Value);
+            bool separator = text[i] == '\'' && (text[i + 1] == ' ' ||
+                ((text[i + 1] == 's' || text[i + 1] == 'S') && text[i + 2] == ' ')) ||
+                text[i] == ' ' && text[i + 1] == '-' && text[i + 2] == ' ';
+            if (!separator || !names.TryGetValue(text.Substring(0, i), out var ids)) continue;
+            foreach (int candidate in ids)
+            {
+                if (found && candidate != owner) { ambiguous = true; owner = 0; return false; }
+                owner = candidate;
+                found = true;
+            }
         }
-        ambiguous = matches.Count > 1;
-        owner = matches.Count == 1 ? matches.First() : 0;
-        return matches.Count == 1;
+        return found;
     }
 
     private static bool HasPropertyLabel(string text, string prefix) =>

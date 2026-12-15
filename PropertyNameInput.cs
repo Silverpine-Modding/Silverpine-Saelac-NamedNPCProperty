@@ -9,7 +9,7 @@ internal static class PropertyNameInput
         if (!Plugin.EnabledSetting.Value || labelText != "Enter Area Name" ||
             submitCallback?.Target is not GrassTileHandler || validateCallback == null) return;
         var original = validateCallback;
-        validateCallback = value => original(value) || (value != null && original(value
+        validateCallback = value => value != null && (original(value) || original(value
             .Replace('-', ' ').Replace('\u2013', ' ').Replace('\u2014', ' ').Replace('\u2019', '\'')));
     }
 }

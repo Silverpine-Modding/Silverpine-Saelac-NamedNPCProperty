@@ -14,11 +14,15 @@ public sealed class PropertyStore : MonoBehaviour, ISerializableMonoBehavior
     private const string PrefabName = "namednpcproperty_prefab_worlddata";
     private static GameObject template = null!;
     private static PropertyStore? instance;
-    private List<PropertyRule> rules = new();
-    internal static IReadOnlyList<PropertyRule> Rules => instance != null ? instance.rules : Array.Empty<PropertyRule>();
+    private PropertyRuleIndex index = PropertyRuleIndex.Empty;
+    private WorldInfoManager? owningWorld;
+    internal static PropertyRuleIndex Index => instance != null &&
+        (ReferenceEquals(instance.owningWorld, null) ||
+         ReferenceEquals(instance.owningWorld, WorldInfoManager.Instance)) ? instance.index : PropertyRuleIndex.Empty;
+    internal static IReadOnlyList<PropertyRule> Rules => Index.Rules;
     internal static IEnumerable<PropertyRule> AllRules => GlobalProperties.Rules.Concat(Rules);
     // A save-specific parent also overrides more specific global room rules.
-    internal static PropertyRule? Match(string label) => PropertyRule.Match(Rules, label) ?? PropertyRule.Match(GlobalProperties.Rules, label);
+    internal static PropertyRule? Match(string label) => Index.Match(label) ?? GlobalProperties.Index.Match(label);
 
     internal static void Register()
     {
@@ -35,24 +39,36 @@ public sealed class PropertyStore : MonoBehaviour, ISerializableMonoBehavior
             OnInstanceRestored = go =>
             {
                 instance = go.GetComponent<PropertyStore>();
-                if (WorldInfoManager.Instance != null) go.transform.SetParent(WorldInfoManager.Instance.transform, false);
+                if (WorldInfoManager.Instance != null)
+                {
+                    instance!.owningWorld = WorldInfoManager.Instance;
+                    go.transform.SetParent(WorldInfoManager.Instance.transform, false);
+                }
                 PropertyController.Dirty = true;
             }
         });
     }
 
-    internal static void ForgetWorld() => instance = null;
+    internal static void ForgetWorld()
+    {
+        instance = null;
+        PropertyController.Dirty = true;
+    }
 
     internal static void SaveRule(string label, IEnumerable<string> owners, string? previousName = null,
-        bool playerOwned = false, bool transferSubareas = false, bool publicAccess = false, bool refresh = true)
+        bool playerOwned = false, bool publicAccess = false, bool refresh = true)
+    {
+        var next = Rules.ToList();
+        PropertyRule.ApplyEdit(next, PropertyRule.Create(label, owners, playerOwned, publicAccess), previousName);
+        Replace(new PropertyRuleIndex(next));
+        if (refresh) PropertyController.Refresh();
+    }
+
+    internal static void Replace(PropertyRuleIndex next)
     {
         if (WorldInfoManager.Instance == null || Player.Instance == null || SerializationManager.loadingSave)
             throw new InvalidOperationException("Load a world before editing property owners.");
-        string name = PropertyNames.Normalize(label);
-        var selected = owners.Select(PropertyNames.Normalize).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (name.Length == 0 || name.Length > 200) throw new ArgumentException("Enter a property name (up to 200 characters).");
-        if (selected.Count == 0 && !playerOwned) throw new ArgumentException("Select the player or at least one NPC owner.");
-        if (instance == null)
+        if (instance == null || (!ReferenceEquals(instance.owningWorld, null) && !ReferenceEquals(instance.owningWorld, WorldInfoManager.Instance)))
         {
             var go = Instantiate(template);
             go.name = PrefabName;
@@ -62,41 +78,37 @@ public sealed class PropertyStore : MonoBehaviour, ISerializableMonoBehavior
             instance = go.GetComponent<PropertyStore>();
             go.SetActive(true);
         }
-        instance!.rules.RemoveAll(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase) ||
-            (transferSubareas && PropertyNames.Normalize(r.Name).StartsWith(name + " - ", StringComparison.OrdinalIgnoreCase)) ||
-            (transferSubareas && previousName != null && PropertyNames.Normalize(r.Name).StartsWith(PropertyNames.Normalize(previousName) + " - ", StringComparison.OrdinalIgnoreCase)) ||
-            (previousName != null && string.Equals(r.Name, previousName, StringComparison.OrdinalIgnoreCase)));
-        instance.rules.Add(new PropertyRule { Name = name, Owners = selected, PlayerOwned = playerOwned, PublicAccess = publicAccess });
+        instance!.owningWorld = WorldInfoManager.Instance;
+        instance.index = next;
         PropertyController.Dirty = true;
-        if (refresh) PropertyController.Refresh();
     }
 
     internal static void DeleteRule(string label)
     {
-        if (instance == null) return;
-        instance.rules.RemoveAll(r => string.Equals(r.Name, label, StringComparison.OrdinalIgnoreCase));
-        PropertyController.Dirty = true;
+        string name = PropertyNames.Normalize(label);
+        if (!Index.Contains(name)) return;
+        Replace(new PropertyRuleIndex(Rules.Where(r => !r.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList()));
         PropertyController.Refresh();
     }
 
-    internal static void RestoreRules(IEnumerable<PropertyRule> rules)
-    {
-        if (instance != null) instance.rules = rules.ToList();
-        PropertyController.Dirty = true;
-    }
+    internal static void RestoreRules(IEnumerable<PropertyRule> rules) => Replace(new PropertyRuleIndex(rules.ToList()));
 
-    public void Serialize(BinaryWriter writer) => PropertyRule.Write(writer, rules);
+    public void Serialize(BinaryWriter writer) => PropertyRule.Write(writer, index.Rules);
     public void Deserialize(BinaryReader reader)
     {
         var registrar = GetComponent<TurfRegistrar>()!;
-        registrar.OnObjectPoolDestroy();
+        // Native save loads register before Deserialize. Preview/import paths
+        // can skip registration, so only unregister a real turf entry.
+        if (Turfs.TryGetTurfGameObjects(transform.GetVector2IntPosition(), out var objects) && objects.Contains(gameObject))
+            registrar.OnObjectPoolDestroy();
         registrar.preventRegistration = true;
-        rules = PropertyRule.Read(reader);
+        index = new PropertyRuleIndex(PropertyRule.Read(reader));
+        owningWorld = WorldInfoManager.Instance;
         instance = this;
         PropertyController.Dirty = true;
     }
     private void OnDestroy()
     {
-        if (ReferenceEquals(instance, this)) instance = null;
+        if (ReferenceEquals(instance, this)) ForgetWorld();
     }
 }

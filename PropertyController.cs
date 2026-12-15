@@ -17,15 +17,32 @@ internal static class PropertyController
         internal readonly bool PlayerOwned, PublicAccess;
         internal Area(string name, string zone, NPCName[] owners, bool playerOwned, bool publicAccess = false)
         { Name = name; Zone = zone; Owners = owners; PlayerOwned = playerOwned; PublicAccess = publicAccess; }
-        internal bool SameAs(Area other) => Name == other.Name && Zone == other.Zone &&
-            PlayerOwned == other.PlayerOwned && PublicAccess == other.PublicAccess && Owners.SequenceEqual(other.Owners);
+        internal bool SamePlot(Area other)
+        {
+            if (PlayerOwned != other.PlayerOwned || Owners.Length != other.Owners.Length) return false;
+            for (int i = 0; i < Owners.Length; i++) if (Owners[i] != other.Owners[i]) return false;
+            return true;
+        }
     }
     private static readonly FieldInfo Registered = AccessTools.Field(typeof(MapZone), "registered");
     private static readonly FieldInfo ActiveConfrontation = AccessTools.Field(typeof(RoutineArgument_SeekPlayerAndTalk), "confrontation");
     private static Dictionary<Vector2Int, Area> tiles = new();
+    private static Dictionary<Vector2Int, Area> scratch = new();
+    private static readonly Dictionary<Vector2Int, string> lastLabels = new();
+    private static readonly Dictionary<NPCName, string> lastNames = new();
+    private static string lastPlayerName = "";
+    private static bool discoverItems, rebuildRequired;
+    private static readonly List<Vector2Int> addedTiles = new();
+    private static readonly Dictionary<string, Area?> resolved = new(StringComparer.Ordinal);
+    private static readonly Dictionary<NPCName, HashSet<Vector2Int>> ownerPositions = new();
+    private static readonly HashSet<WorldItem> worldItems = new();
+    private static readonly List<MonoBehaviour> destroyed = new();
+    private static readonly HashSet<NPCName> batchAccess = new();
+    private static IReadOnlyList<PropertyRule>? knownProperties, globalProperties;
+    private static int playerTileCount;
     private static readonly Dictionary<Vector2Int, int> zoneComponents = new();
-    private static readonly Dictionary<MonoBehaviour, Action> originals = new();
-    private static readonly List<Plot> generatedPlots = new();
+    private static readonly Dictionary<MonoBehaviour, OwnershipSnapshot> originals = new();
+    private static readonly HashSet<Plot> generatedPlots = new();
     private static readonly HashSet<string> warnedNames = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, string> unmatchedZones = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> preservedZones = new(StringComparer.OrdinalIgnoreCase);
@@ -36,14 +53,31 @@ internal static class PropertyController
     private static float nextRefresh;
     private static bool refreshing;
     internal static bool Dirty = true;
+    private static bool Ready => Plugin.EnabledSetting.Value && !SerializationManager.loadingSave &&
+        WorldInfoManager.Instance != null && Player.Instance != null;
+    internal static int Revision { get; private set; }
 
     internal static void Reset()
     {
-        foreach (var item in originals.ToArray())
-            if (item.Key != null) item.Value();
+        foreach (var original in originals.Values) original.Restore();
         originals.Clear();
         RemovePlots();
         tiles.Clear();
+        scratch.Clear();
+        lastLabels.Clear();
+        lastNames.Clear();
+        lastPlayerName = "";
+        addedTiles.Clear();
+        discoverItems = true;
+        rebuildRequired = true;
+        resolved.Clear();
+        ownerPositions.Clear();
+        destroyed.Clear();
+        worldItems.Clear();
+        batchAccess.Clear();
+        knownProperties = globalProperties = null;
+        playerTileCount = 0;
+        Revision++;
         zoneComponents.Clear();
         warnedNames.Clear();
         unmatchedZones.Clear();
@@ -58,7 +92,7 @@ internal static class PropertyController
     private static void RemovePlots()
     {
         // Destroy is deferred; remove from the native registry immediately.
-        foreach (var plot in generatedPlots) Plot.allPlots.Remove(plot);
+        if (generatedPlots.Count != 0) Plot.allPlots.RemoveAll(generatedPlots.Contains);
         generatedPlots.Clear();
         if (plotRoot != null) UnityEngine.Object.Destroy(plotRoot);
         plotRoot = null;
@@ -66,124 +100,240 @@ internal static class PropertyController
 
     internal static void AfterLoad()
     {
-        GlobalProperties.ReloadSafely();
-        Dirty = true;
+        GlobalProperties.ReloadSafely(refresh: false);
+        Dirty = discoverItems = true;
         Refresh();
+    }
+
+    // Keep the periodic fallback for inspector edits and late custom NPCs. A
+    // matching snapshot avoids resolving names, sorting owners or rebuilding UI
+    // data. Compare the actual labels and positions, not just the registry count.
+    private static bool Unchanged(Dictionary<Vector2Int, MapZone> registry)
+    {
+        if (lastPlayerName != Player.Instance.playerName) return false;
+        int count = 0;
+        foreach (var npc in NeuralNPC.neuralNPCs.Values)
+        {
+            if (npc == null || npc.npcName == NPCName.None || (npc.IsCustomNPC() && npc.GetComponent<CustomNPCHandler>() == null)) continue;
+            if (!lastNames.TryGetValue(npc.npcName, out var name) || name != npc.GetFinalName()) return false;
+            count++;
+        }
+        if (count != lastNames.Count) return false;
+        count = 0;
+        foreach (var entry in registry)
+        {
+            if (entry.Value == null || !entry.Value.gameObject.activeInHierarchy) continue;
+            string label = entry.Value.zoneName;
+            if (string.IsNullOrWhiteSpace(label) || label == "Outside") continue;
+            if (!lastLabels.TryGetValue(entry.Key, out var name) || name != label) return false;
+            count++;
+        }
+        return count == lastLabels.Count;
     }
 
     internal static void Refresh()
     {
-        if (refreshing || !Plugin.EnabledSetting.Value || SerializationManager.loadingSave) return;
-        if (WorldInfoManager.Instance == null || Player.Instance == null) return;
-        if (world != WorldInfoManager.Instance)
+        if (refreshing || !Ready) return;
+        if (!ReferenceEquals(world, WorldInfoManager.Instance))
         {
-            Reset();
+            // A load prefix has already reset the previous world. Keep items
+            // registered by Awake between that point and the first live scan.
+            if (!ReferenceEquals(world, null)) Reset();
             world = WorldInfoManager.Instance;
+            Dirty = discoverItems = rebuildRequired = true;
         }
         if (!Dirty && Time.unscaledTime < nextRefresh) return;
         refreshing = true;
+        bool force = Dirty;
         Dirty = false;
         nextRefresh = Time.unscaledTime + 2f;
         try
         {
-            var names = new PropertyNames();
-            var npcNames = new PropertyNames();
-            names.Add(Player.Instance.playerName, PlayerNameToken);
-            foreach (var npc in NeuralNPC.neuralNPCs.Values)
-            {
-                if (npc == null || npc.npcName == NPCName.None) continue;
-                // A custom NPC can be registered before its content handler has finished initializing.
-                if (npc.IsCustomNPC() && npc.GetComponent<CustomNPCHandler>() == null) continue;
-                names.Add(npc.GetFinalName(), (int)npc.npcName);
-                npcNames.Add(npc.GetFinalName(), (int)npc.npcName);
-            }
-            var resolved = new Dictionary<string, Area?>(StringComparer.Ordinal);
-            var next = new Dictionary<Vector2Int, Area>();
             var registry = (Dictionary<Vector2Int, MapZone>)Registered.GetValue(null)!;
-            unmatchedZones.Clear();
-            preservedZones.Clear();
-            scannedTileCount = 0;
-            foreach (var entry in registry)
-            {
-                if (entry.Value == null || !entry.Value.gameObject.activeInHierarchy) continue;
-                string label = entry.Value.zoneName ?? "";
-                if (string.IsNullOrWhiteSpace(label) || label == "Outside") continue;
-                scannedTileCount++;
-                if (!resolved.TryGetValue(label, out var area))
-                {
-                    PropertyRule? rule = PropertyStore.Match(label);
-                    if (rule != null)
-                    {
-                        var owners = rule.Owners.Select(n => npcNames.TryFindNPC(n, out int id) ? (NPCName?)id : null)
-                            .Where(n => n.HasValue).Select(n => n!.Value).Distinct().OrderBy(n => (int)n).ToArray();
-                        // Keep explicit transfers authoritative even when an NPC owner is absent.
-                        area = new Area(PropertyNames.Normalize(rule.Name), PropertyNames.Normalize(label), owners, rule.PlayerOwned, rule.PublicAccess);
-                    }
-                    else if (VanillaProperties.Contains(label))
-                    {
-                        // Existing world labels do not authorize replacing native object
-                        // ownership. Explicit mappings/transfers above remain authoritative.
-                        preservedZones.Add(PropertyNames.Normalize(label));
-                        area = null;
-                    }
-                    else
-                    {
-                        bool matched = names.TryResolve(label, out int id, out bool ambiguous);
-                        bool playerOwned = id == PlayerNameToken;
-                        area = matched ? new Area(PropertyNames.GetPropertyName(label, playerOwned ? Player.Instance.playerName : DisplayName((NPCName)id)),
-                            PropertyNames.Normalize(label), playerOwned ? Array.Empty<NPCName>() : new[] { (NPCName)id }, playerOwned) : null;
-                        if (ambiguous && warnedNames.Add(label))
-                            Plugin.Log.LogWarning($"Skipped ambiguous property '{label}': more than one NPC matches. Use a unique full NPC name.");
-                        if (!matched) unmatchedZones[PropertyNames.Normalize(label)] = ambiguous
-                            ? "More than one character matches this name; assign owners explicitly."
-                            : "No loaded NPC or player name matches; select an owner and apply a mapping.";
-                    }
-                    resolved[label] = area;
-                }
-                if (area != null) next[entry.Key] = area;
-            }
-            bool changed = next.Count != tiles.Count || next.Any(kv => !tiles.TryGetValue(kv.Key, out var old) || !old.SameAs(kv.Value));
-            tiles = next;
-            if (changed)
-            {
-                RebuildPlots();
-                RebuildZoneComponents();
-                Plugin.Log.LogInfo($"Named property: {tiles.Count} tiles, {tiles.Values.SelectMany(n => n.Owners).Distinct().Count()} NPC owner(s), {tiles.Values.Count(a => a.PlayerOwned)} player-owned tiles.");
-            }
-            // Recover access for properties named after the NPC already gave their key.
-            foreach (NPCName owner in tiles.Values.SelectMany(n => n.Owners).Distinct())
+            if (force || rebuildRequired || !Unchanged(registry)) Scan(registry);
+            foreach (NPCName owner in ownerPositions.Keys)
                 if (NeuralNPC.neuralNPCs.TryGetValue(owner, out var npc) && npc != null && npc.givenKeys)
-                    world.ownedPlots.Add(owner);
+                    world!.ownedPlots.Add(owner);
+            if (discoverItems) DiscoverItems(tiles.Keys);
+            else if (addedTiles.Count > 0) DiscoverItems(addedTiles);
+            addedTiles.Clear();
+            discoverItems = false;
             SyncAllObjects();
         }
         catch (Exception ex)
         {
+            // A partial rebuild must be retried even if none of the labels change.
+            rebuildRequired = discoverItems = true;
             Plugin.Log.LogError("Could not refresh named NPC property: " + ex);
         }
         finally { refreshing = false; }
     }
 
+    private static void Scan(Dictionary<Vector2Int, MapZone> registry)
+    {
+        lastPlayerName = Player.Instance.playerName;
+        lastNames.Clear();
+        lastLabels.Clear();
+        var names = new PropertyNames();
+        var npcNames = new PropertyNames();
+        names.Add(Player.Instance.playerName, PlayerNameToken);
+        foreach (var npc in NeuralNPC.neuralNPCs.Values)
+        {
+            if (npc == null || npc.npcName == NPCName.None) continue;
+            // A custom NPC can be registered before its content handler has finished initializing.
+            if (npc.IsCustomNPC() && npc.GetComponent<CustomNPCHandler>() == null) continue;
+            string display = npc.GetFinalName();
+            lastNames[npc.npcName] = display;
+            names.Add(display, (int)npc.npcName);
+            npcNames.Add(display, (int)npc.npcName);
+        }
+        resolved.Clear();
+        scratch.Clear();
+        addedTiles.Clear();
+        bool plotsChanged = rebuildRequired, zonesChanged = rebuildRequired;
+        int playerCount = 0;
+        knownProperties = globalProperties = null;
+        Revision++;
+        var ruleOwners = new Dictionary<PropertyRule, NPCName[]>();
+        unmatchedZones.Clear();
+        preservedZones.Clear();
+        scannedTileCount = 0;
+        foreach (var entry in registry)
+        {
+            if (entry.Value == null || !entry.Value.gameObject.activeInHierarchy) continue;
+            string label = entry.Value.zoneName ?? "";
+            if (string.IsNullOrWhiteSpace(label) || label == "Outside") continue;
+            scannedTileCount++;
+            lastLabels[entry.Key] = label;
+            if (!resolved.TryGetValue(label, out var area))
+            {
+                PropertyRule? rule = PropertyStore.Match(label);
+                if (rule != null)
+                {
+                    if (!ruleOwners.TryGetValue(rule, out var owners))
+                    {
+                        var ids = new HashSet<NPCName>();
+                        foreach (string ownerName in rule.Owners)
+                            if (npcNames.TryFindNPC(ownerName, out int ownerId)) ids.Add((NPCName)ownerId);
+                        owners = ids.ToArray();
+                        Array.Sort(owners);
+                        ruleOwners.Add(rule, owners);
+                    }
+                    // Keep explicit transfers authoritative even when an NPC owner is absent.
+                    area = new Area(rule.Name, PropertyNames.Normalize(label), owners, rule.PlayerOwned, rule.PublicAccess);
+                }
+                else if (VanillaProperties.Contains(label))
+                {
+                    // Existing world labels do not authorize replacing native object
+                    // ownership. Explicit mappings/transfers above remain authoritative.
+                    preservedZones.Add(PropertyNames.Normalize(label));
+                    area = null;
+                }
+                else
+                {
+                    bool matched = names.TryResolve(label, out int id, out bool ambiguous);
+                    bool playerOwned = id == PlayerNameToken;
+                    area = matched ? new Area(PropertyNames.GetPropertyName(label, playerOwned ? Player.Instance.playerName : DisplayName((NPCName)id)),
+                        PropertyNames.Normalize(label), playerOwned ? Array.Empty<NPCName>() : new[] { (NPCName)id }, playerOwned) : null;
+                    if (ambiguous && warnedNames.Add(label))
+                        Plugin.Log.LogWarning($"Skipped ambiguous property '{label}': more than one NPC matches. Use a unique full NPC name.");
+                    if (!matched) unmatchedZones[PropertyNames.Normalize(label)] = ambiguous
+                        ? "More than one character matches this name; assign owners explicitly."
+                        : "No loaded NPC or player name matches; select an owner and apply a mapping.";
+                }
+                resolved[label] = area;
+            }
+            if (area == null) continue;
+            scratch.Add(entry.Key, area);
+            if (area.PlayerOwned) playerCount++;
+            if (!tiles.TryGetValue(entry.Key, out var old))
+            {
+                plotsChanged = zonesChanged = true;
+                if (!discoverItems) addedTiles.Add(entry.Key);
+            }
+            else
+            {
+                if (!plotsChanged && !old.SamePlot(area)) plotsChanged = true;
+                if (!zonesChanged && !old.Zone.Equals(area.Zone, StringComparison.OrdinalIgnoreCase)) zonesChanged = true;
+            }
+        }
+        if (scratch.Count != tiles.Count) plotsChanged = zonesChanged = true;
+        (tiles, scratch) = (scratch, tiles);
+        playerTileCount = playerCount;
+        if (plotsChanged)
+        {
+            RebuildPlots();
+            Plugin.Log.LogInfo($"Named property: {tiles.Count} tiles, {ownerPositions.Count} NPC owner(s), {playerTileCount} player-owned tiles.");
+        }
+        if (zonesChanged) RebuildZoneComponents();
+        rebuildRequired = false;
+    }
+
     private static void RebuildPlots()
     {
-        RemovePlots();
-        if (tiles.Count == 0) return;
-        plotRoot = new GameObject("NamedNPCProperty.RuntimePlots") { hideFlags = HideFlags.DontSave };
-        plotRoot.transform.SetParent(world!.transform, false);
+        ownerPositions.Clear();
+        if (tiles.Count == 0) { RemovePlots(); return; }
+        if (plotRoot == null)
+        {
+            plotRoot = new GameObject("NamedNPCProperty.RuntimePlots") { hideFlags = HideFlags.DontSave };
+            plotRoot.transform.SetParent(world!.transform, false);
+        }
+        // Rectangles never overlap. Their lower-left coordinates are unique,
+        // so one construction edit needn't destroy every other building's Plot.
+        var reusable = new Dictionary<Vector2Int, Plot>();
+        generatedPlots.RemoveWhere(plot => plot == null);
+        foreach (var plot in generatedPlots)
+            reusable[new Vector2Int(plot.bounds.xMin, plot.bounds.yMin)] = plot;
         // Compact boxes share the same owner set and player access. Room names
         // remain in the tile data used for local knocks and property transfers.
-        foreach (var group in tiles.GroupBy(kv => (owners: string.Join("_", kv.Value.Owners.Select(n => (int)n)), player: kv.Value.PlayerOwned)))
+        var groups = new Dictionary<(string owners, bool player), (NPCName[] owners, List<Vector2Int> positions)>();
+        var areaGroups = new Dictionary<Area, List<Vector2Int>>();
+        foreach (var entry in tiles)
         {
-            foreach (var bounds in PropertyRectangles.Build(group.Select(kv => kv.Key)))
+            var area = entry.Value;
+            if (!areaGroups.TryGetValue(area, out var groupPositions))
             {
-                var go = new GameObject($"Property.{group.Key.owners}.{bounds.xMin}.{bounds.yMin}");
-                go.transform.SetParent(plotRoot.transform, false);
-                var plot = go.AddComponent<Plot>();
-                // NPCName.None is the native shed owner; do not grant the entire shed when
-                // the player receives some other property. Player rights use the tile query.
-                plot.owners = group.First().Value.Owners.ToList();
-                plot.bounds = bounds;
-                generatedPlots.Add(plot);
+                var key = (string.Join("_", area.Owners.Select(n => (int)n)), area.PlayerOwned);
+                if (!groups.TryGetValue(key, out var group))
+                    groups.Add(key, group = (area.Owners, new List<Vector2Int>()));
+                areaGroups.Add(area, groupPositions = group.positions);
             }
+            groupPositions.Add(entry.Key);
+            foreach (var owner in area.Owners)
+            {
+                if (!ownerPositions.TryGetValue(owner, out var positions)) ownerPositions.Add(owner, positions = new());
+                positions.Add(entry.Key);
+            }
+        }
+        foreach (var group in groups)
+        {
+            foreach (var bounds in PropertyRectangles.Build(group.Value.positions))
+            {
+                var corner = new Vector2Int(bounds.xMin, bounds.yMin);
+                bool created = false;
+                if (!reusable.Remove(corner, out var plot))
+                {
+                    created = true;
+                    var go = new GameObject();
+                    go.transform.SetParent(plotRoot.transform, false);
+                    plot = go.AddComponent<Plot>();
+                    generatedPlots.Add(plot);
+                }
+                // NPCName.None is reserved for the native shed.
+                var owners = group.Value.owners;
+                if (created || plot.owners == null || plot.owners.Count != owners.Length || !SameOwners(plot.owners, owners))
+                {
+                    plot.gameObject.name = $"Property.{group.Key.owners}.{bounds.xMin}.{bounds.yMin}";
+                    plot.owners = new List<NPCName>(owners);
+                }
+                plot.bounds = bounds;
+            }
+        }
+        foreach (var obsolete in reusable.Values)
+        {
+            generatedPlots.Remove(obsolete);
+            Plot.allPlots.Remove(obsolete);
+            UnityEngine.Object.Destroy(obsolete.gameObject);
         }
     }
 
@@ -198,7 +348,7 @@ internal static class PropertyController
     {
         Refresh();
         owners = Array.Empty<NPCName>();
-        if (!Plugin.EnabledSetting.Value || SerializationManager.loadingSave || !tiles.TryGetValue(position, out var found)) return false;
+        if (!Ready || !tiles.TryGetValue(position, out var found)) return false;
         owners = found.Owners;
         return true;
     }
@@ -206,66 +356,101 @@ internal static class PropertyController
     internal static bool HasProperty(NPCName owner)
     {
         Refresh();
-        return Plugin.EnabledSetting.Value && !SerializationManager.loadingSave && tiles.Values.Any(a => a.Owners.Contains(owner));
+        return Ready && ownerPositions.ContainsKey(owner);
     }
 
     internal static bool HasPropertyOverrides(NPCName owner)
     {
         Refresh();
-        if (!Plugin.EnabledSetting.Value || SerializationManager.loadingSave) return false;
-        if (tiles.Values.Any(a => a.Owners.Contains(owner))) return true;
-        // A former owner's native plot can still overlap transferred tiles even when
-        // they no longer own any named property. Filter those native searches too.
-        return Plot.allPlots.Any(p => p != null && !generatedPlots.Contains(p) && p.owners != null &&
-            p.owners.Contains(owner) && tiles.Keys.Any(v => p.bounds.Contains(new Vector3Int(v.x, v.y, 0))));
+        if (!Ready || tiles.Count == 0) return false;
+        if (ownerPositions.ContainsKey(owner)) return true;
+        // A native plot may still overlap a transferred tile. Probe the smaller
+        // set so native NPCs without named land don't repeatedly scan the map.
+        foreach (var plot in Plot.allPlots)
+        {
+            if (plot == null || generatedPlots.Contains(plot) || plot.owners == null || !plot.owners.Contains(owner)) continue;
+            var bounds = plot.bounds;
+            if ((long)(bounds.xMax - bounds.xMin) * (bounds.yMax - bounds.yMin) <= tiles.Count)
+            {
+                for (int y = bounds.yMin; y < bounds.yMax; y++)
+                    for (int x = bounds.xMin; x < bounds.xMax; x++)
+                        if (tiles.ContainsKey(new Vector2Int(x, y)) && bounds.Contains(new Vector3Int(x, y, 0))) return true;
+            }
+            else foreach (var p in tiles.Keys) if (bounds.Contains(new Vector3Int(p.x, p.y, 0))) return true;
+        }
+        return false;
     }
 
     internal static bool PlayerOwns(Vector2Int position)
     {
         Refresh();
-        return Plugin.EnabledSetting.Value && !SerializationManager.loadingSave && tiles.TryGetValue(position, out var area) && area.PlayerOwned;
+        return Ready && tiles.TryGetValue(position, out var area) && area.PlayerOwned;
     }
 
-    internal static bool CanPlayerAccess(Vector2Int position) => TryOwners(position, out var owners) &&
-        (PlayerOwns(position) || HasAccess(owners));
+    internal static bool CanPlayerAccess(Vector2Int position) => CanPlayerAccess(position, out _);
+
+    internal static bool CanPlayerAccess(Vector2Int position, out bool managed)
+    {
+        Refresh();
+        managed = false;
+        if (!Ready || !tiles.TryGetValue(position, out var area)) return false;
+        managed = true;
+        return area.PlayerOwned || HasAccess(area.Owners);
+    }
 
     // Public entry is separate from permission to build, sleep, or take furniture.
     internal static bool IsPublic(Vector2Int position)
     {
         Refresh();
-        return Plugin.EnabledSetting.Value && !SerializationManager.loadingSave &&
-            tiles.TryGetValue(position, out var area) && area.PublicAccess;
+        return Ready && tiles.TryGetValue(position, out var area) && area.PublicAccess;
     }
 
-    internal static IReadOnlyList<PropertyRule> KnownProperties()
+    internal static IReadOnlyList<PropertyRule> KnownProperties(bool global = false)
     {
         Refresh();
-        var result = tiles.Values.GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new PropertyRule { Name = g.Key, Owners = g.First().Owners.Select(DisplayName).ToList(), PlayerOwned = g.First().PlayerOwned, PublicAccess = g.First().PublicAccess })
-            .ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
-        // Unmatched zones must remain selectable so the player can diagnose a name
-        // mismatch or assign explicit owners instead of seeing a missing property.
-        foreach (string zone in unmatchedZones.Keys)
-            if (!result.ContainsKey(zone)) result[zone] = new PropertyRule { Name = zone };
-        foreach (string zone in preservedZones)
-            if (!result.ContainsKey(zone)) result[zone] = new PropertyRule { Name = zone };
+        if (SerializationManager.loadingSave || WorldInfoManager.Instance == null || Player.Instance == null) return Array.Empty<PropertyRule>();
+        if (!Plugin.EnabledSetting.Value) return global ? GlobalProperties.Rules : PropertyStore.Rules;
+        var cached = global ? globalProperties : knownProperties;
+        if (cached != null) return cached;
+        return BuildKnownProperties(global);
+    }
+
+    private static IReadOnlyList<PropertyRule> BuildKnownProperties(bool global)
+    {
+        var result = new Dictionary<string, PropertyRule>(StringComparer.OrdinalIgnoreCase);
+        foreach (var area in resolved.Values)
+        {
+            if (area == null || result.ContainsKey(area.Name)) continue;
+            result.Add(area.Name, new PropertyRule { Name = area.Name, Owners = area.Owners.Select(DisplayName).ToList(),
+                PlayerOwned = area.PlayerOwned, PublicAccess = area.PublicAccess });
+        }
+        foreach (string zone in unmatchedZones.Keys) result.TryAdd(zone, new PropertyRule { Name = zone });
+        foreach (string zone in preservedZones) result.TryAdd(zone, new PropertyRule { Name = zone });
         foreach (var rule in PropertyStore.AllRules) result[rule.Name] = rule;
-        return result.Values.Select(r => PropertyStore.Match(r.Name) is { } effective
-            ? new PropertyRule { Name = r.Name, Owners = effective.Owners.ToList(), PlayerOwned = effective.PlayerOwned, PublicAccess = effective.PublicAccess } : r)
-            .OrderBy(r => r.Name).ToArray();
+        var snapshot = result.Values.Select(r =>
+        {
+            var effective = global ? GlobalProperties.Index.Match(r.Name) : PropertyStore.Match(r.Name);
+            // Never present a save-only grant as a global default.
+            if (global && effective == null && PropertyStore.Index.Match(r.Name) != null) return new PropertyRule { Name = r.Name };
+            return effective == null ? r : new PropertyRule { Name = r.Name, Owners = effective.Owners.ToList(),
+                PlayerOwned = effective.PlayerOwned, PublicAccess = effective.PublicAccess };
+        }).OrderBy(r => r.Name).ToArray();
+        if (global) globalProperties = snapshot; else knownProperties = snapshot;
+        return snapshot;
     }
 
     internal static string PropertyNameAt(Vector2Int position)
     {
         Refresh();
-        return tiles.TryGetValue(position, out var area) ? area.Name : MapZone.GetPositionZoneName(position);
+        return Ready && tiles.TryGetValue(position, out var area) ? area.Name : MapZone.GetPositionZoneName(position);
     }
 
     internal static string PropertyStatus(string name)
     {
         Refresh();
+        if (!Ready) return "";
         if (preservedZones.Contains(PropertyNames.Normalize(name)))
-            return "Vanilla property: the game's existing ownership and behavior are preserved. Apply owners or Transfer + rename tiles only to deliberately override them.";
+            return "Vanilla property: the game's existing ownership and behavior are preserved. Use Apply property settings or Transfer + rename tiles only to deliberately override them.";
         return unmatchedZones.TryGetValue(PropertyNames.Normalize(name), out var reason) ? reason : "";
     }
 
@@ -285,7 +470,7 @@ internal static class PropertyController
             zone.SetZoneName(zone.zoneName);
             recovered++;
         }
-        Dirty = true;
+        Dirty = discoverItems = true;
         Refresh();
         string diagnostic = $"Scanned {scannedTileCount} named tiles; recovered {recovered} unregistered zone(s); {unmatchedZones.Count} unassigned zone name(s); {preservedZones.Count} vanilla zone name(s) preserved.";
         lastRescan = diagnostic;
@@ -306,47 +491,60 @@ internal static class PropertyController
             (!n.IsCustomNPC() || n.GetComponent<CustomNPCHandler>() != null) &&
             string.Equals(PropertyNames.Normalize(n.GetFinalName()), target, StringComparison.OrdinalIgnoreCase)) != 1)
             throw new ArgumentException("Select one loaded NPC with a unique full name.");
-        bool Belongs(string label, string root) => PropertyNames.Normalize(label).Equals(root, StringComparison.OrdinalIgnoreCase) ||
-            PropertyNames.Normalize(label).StartsWith(root + " - ", StringComparison.OrdinalIgnoreCase);
+        if (source.Length == 0) throw new ArgumentException("Select a property to transfer.");
         var registry = (Dictionary<Vector2Int, MapZone>)Registered.GetValue(null)!;
-        var moving = registry.Values.Where(z => z != null && z.gameObject.activeInHierarchy && Belongs(z.zoneName, source)).Distinct()
-            .Select(z => (zone: z, name: z.zoneName)).ToArray();
-        if (source.Length == 0 || moving.Length == 0) throw new ArgumentException("No loaded tiles match that property name.");
-        var knownOwners = NeuralNPC.neuralNPCs.Values.Where(n => n != null).Select(n => n.GetFinalName())
+        var moving = registry.Values.Where(z => z != null && z.gameObject.activeInHierarchy)
+            .Select(z => (zone: z, name: z.zoneName, label: PropertyNames.Normalize(z.zoneName)))
+            .Where(z => PropertyNames.BelongsTo(z.label, source)).ToArray();
+        if (moving.Length == 0) throw new ArgumentException("No loaded tiles match that property name.");
+        var knownOwners = NeuralNPC.neuralNPCs.Values.Where(n => n != null &&
+                (!n.IsCustomNPC() || n.GetComponent<CustomNPCHandler>() != null)).Select(n => n.GetFinalName())
             .Concat(PropertyStore.AllRules.SelectMany(r => r.Owners)).Append(Player.Instance.playerName);
         string destination = PropertyNames.RenameForOwner(source, target, knownOwners);
+        bool Conflict(string name) => !PropertyNames.BelongsTo(name, source) && PropertyNames.BelongsTo(name, destination);
         if (!destination.Equals(source, StringComparison.OrdinalIgnoreCase) &&
-            (registry.Values.Any(z => z != null && z.gameObject.activeInHierarchy && !Belongs(z.zoneName, source) && Belongs(z.zoneName, destination)) ||
-             PropertyStore.AllRules.Any(r => !Belongs(r.Name, source) && Belongs(r.Name, destination))))
+            (registry.Values.Any(z => z != null && z.gameObject.activeInHierarchy && Conflict(PropertyNames.Normalize(z.zoneName))) ||
+             PropertyStore.AllRules.Any(r => Conflict(r.Name))))
             throw new InvalidOperationException("The new property name is already used. Give this property a distinct name first.");
-        var beforeRules = PropertyStore.Rules.ToArray();
-        bool publicAccess = PropertyStore.Match(source)?.PublicAccess ?? false;
-        var roomAccess = moving.Select(entry => PropertyNames.Normalize(entry.name)).Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(name => name.Length).Select(name => (name, isPublic: PropertyStore.Match(name)?.PublicAccess ?? false)).ToArray();
+
+        // Prepare and validate the entire replacement before changing any tile.
+        // Policy boundaries come from the rules, including rooms with no loaded
+        // floor of their own. Only effective differences need a new local rule.
         var newOwners = toPlayer ? Array.Empty<string>() : new[] { target };
+        var next = PropertyStore.Rules.Where(r => !PropertyNames.BelongsTo(r.Name, source)).ToList();
+        var sourceAccess = PropertyStore.Match(source)?.PublicAccess ?? false;
+        next.Add(PropertyRule.Create(destination, newOwners, toPlayer, sourceAccess));
+        var boundaries = PropertyStore.AllRules.Select(r => r.Name)
+            .Where(name => name.Length > source.Length && PropertyNames.BelongsTo(name, source))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in boundaries)
+        {
+            int separator = name.LastIndexOf(" - ", StringComparison.Ordinal);
+            string parent = separator <= source.Length ? source : name.Substring(0, separator);
+            bool isPublic = PropertyStore.Match(name)?.PublicAccess ?? false;
+            if ((PropertyStore.Match(parent)?.PublicAccess ?? false) == isPublic) continue;
+            next.Add(PropertyRule.Create(destination + name.Substring(source.Length), newOwners, toPlayer, isPublic));
+        }
+        var replacement = new PropertyRuleIndex(next);
+        int changed = 0;
         try
         {
             foreach (var entry in moving)
             {
-                string oldName = PropertyNames.Normalize(entry.name);
-                entry.zone.SetZoneName(destination + oldName.Substring(source.Length));
+                changed++;
+                entry.zone.SetZoneName(destination + entry.label.Substring(source.Length));
             }
-            PropertyStore.SaveRule(destination, newOwners, source,
-                playerOwned: toPlayer, transferSubareas: true, publicAccess: publicAccess, refresh: false);
-            // Transfer every room's ownership, preserving its public/private door policy.
-            // Apply all exceptions before refreshing so a private door never briefly
-            // inherits its public parent's policy and loses its existing lock.
-            foreach (var room in roomAccess)
-            {
-                string renamedRoom = destination + room.name.Substring(source.Length);
-                if ((PropertyStore.Match(renamedRoom)?.PublicAccess ?? false) != room.isPublic)
-                    PropertyStore.SaveRule(renamedRoom, newOwners, playerOwned: toPlayer, publicAccess: room.isPublic, refresh: false);
-            }
+            PropertyStore.Replace(replacement);
         }
         catch
         {
-            foreach (var entry in moving) if (entry.zone != null) entry.zone.SetZoneName(entry.name);
-            PropertyStore.RestoreRules(beforeRules);
+            for (int i = changed - 1; i >= 0; i--)
+            {
+                var entry = moving[i];
+                if (entry.zone == null || entry.zone.zoneName == entry.name) continue;
+                try { entry.zone.SetZoneName(entry.name); }
+                catch (Exception ex) { Plugin.Log.LogWarning("Could not restore a transferred tile: " + ex.Message); }
+            }
             Dirty = true;
             Refresh();
             throw;
@@ -356,11 +554,7 @@ internal static class PropertyController
         return destination;
     }
 
-    private static IEnumerable<Vector2Int> Neighbors(Vector2Int p)
-    {
-        yield return new Vector2Int(p.x + 1, p.y); yield return new Vector2Int(p.x - 1, p.y);
-        yield return new Vector2Int(p.x, p.y + 1); yield return new Vector2Int(p.x, p.y - 1);
-    }
+    private static readonly Vector2Int[] directions = { new(1, 0), new(-1, 0), new(0, 1), new(0, -1) };
 
     private static void RebuildZoneComponents()
     {
@@ -374,27 +568,31 @@ internal static class PropertyController
             zoneComponents[entry.Key] = component;
             pending.Enqueue(entry.Key);
             while (pending.Count > 0)
-                foreach (var neighbor in Neighbors(pending.Dequeue()))
-                    if (!zoneComponents.ContainsKey(neighbor) && tiles.TryGetValue(neighbor, out var area) &&
-                        string.Equals(area.Zone, entry.Value.Zone, StringComparison.OrdinalIgnoreCase))
-                    {
-                        zoneComponents[neighbor] = component;
-                        pending.Enqueue(neighbor);
-                    }
+            {
+                var p = pending.Dequeue();
+                foreach (var direction in directions)
+                {
+                    var neighbor = new Vector2Int(p.x + direction.x, p.y + direction.y);
+                    if (tiles.TryGetValue(neighbor, out var area) && string.Equals(area.Zone, entry.Value.Zone, StringComparison.OrdinalIgnoreCase) &&
+                        zoneComponents.TryAdd(neighbor, component)) pending.Enqueue(neighbor);
+                }
+            }
         }
     }
 
     internal static List<NeuralNPC> LocalDoorOwners(Door door, int range)
     {
         var position = door.transform.GetVector2IntPosition();
-        if (!TryOwners(position, out var owners) || !zoneComponents.TryGetValue(position, out int component)) return new List<NeuralNPC>();
-        return NeuralNPC.neuralNPCs.Values.Where(n =>
+        var residents = new List<NeuralNPC>();
+        if (!TryOwners(position, out var owners) || !zoneComponents.TryGetValue(position, out int component)) return residents;
+        foreach (var owner in owners)
         {
-            if (n == null || !n.gameObject.activeInHierarchy || !owners.Contains(n.npcName)) return false;
-            var here = n.transform.GetVector2IntPosition();
-            return Math.Abs(here.x - position.x) + Math.Abs(here.y - position.y) <= range &&
-                zoneComponents.TryGetValue(here, out int npcComponent) && npcComponent == component;
-        }).ToList();
+            if (!NeuralNPC.neuralNPCs.TryGetValue(owner, out var npc) || npc == null || !npc.gameObject.activeInHierarchy) continue;
+            var here = npc.transform.GetVector2IntPosition();
+            if (Math.Abs((long)here.x - position.x) + Math.Abs((long)here.y - position.y) <= range &&
+                zoneComponents.TryGetValue(here, out int npcComponent) && npcComponent == component) residents.Add(npc);
+        }
+        return residents;
     }
 
     internal static string Summary()
@@ -405,119 +603,185 @@ internal static class PropertyController
         if (SerializationManager.loadingSave) return "The world is loading.";
         string scanSummary = lastRescan.Length > 0 ? lastRescan + "\n\n" : "";
         if (tiles.Count == 0) return scanSummary + "No assigned properties found. Use Property names and owners to inspect detected zone names and assign an owner.";
-        string playerSummary = tiles.Values.Any(a => a.PlayerOwned) ? $"Player: {tiles.Values.Count(a => a.PlayerOwned)} owned tiles. Full property access.\n\n" : "";
-        return scanSummary + playerSummary + string.Join("\n\n", tiles.SelectMany(kv => kv.Value.Owners.Select(owner => (kv.Key, owner))).GroupBy(kv => kv.owner).OrderBy(g => DisplayName(g.Key)).Select(g =>
+        string playerSummary = playerTileCount > 0 ? $"Player: {playerTileCount} owned tiles. Full property access.\n\n" : "";
+        var counts = new Dictionary<NPCName, (int doors, int beds)>();
+        void Count(MonoBehaviour target, bool door)
         {
-            NPCName owner = g.Key;
-            string name = DisplayName(owner);
-            int doors = Door.allDoors.Count(d => d != null && tiles.TryGetValue(d.transform.GetVector2IntPosition(), out var a) && a.Owners.Contains(owner));
-            int beds = Bed.beds.Count(b => b != null && tiles.TryGetValue(b.transform.GetVector2IntPosition(), out var a) && a.Owners.Contains(owner));
-            return $"{name}: {g.Count()} tiles, {doors} doors, {beds} beds\nPlayer access: {(HasAccess(owner) ? "granted" : "key not yet shared")}";
+            if (target == null || !target.gameObject.activeInHierarchy ||
+                !tiles.TryGetValue(target.transform.GetVector2IntPosition(), out var area)) return;
+            foreach (var owner in area.Owners)
+            {
+                counts.TryGetValue(owner, out var n);
+                counts[owner] = door ? (n.doors + 1, n.beds) : (n.doors, n.beds + 1);
+            }
+        }
+        foreach (var door in Door.allDoors) Count(door, true);
+        foreach (var bed in Bed.beds) Count(bed, false);
+        return scanSummary + playerSummary + string.Join("\n\n", ownerPositions.Keys.OrderBy(DisplayName).Select(owner =>
+        {
+            counts.TryGetValue(owner, out var n);
+            return $"{DisplayName(owner)}: {ownerPositions[owner].Count} tiles, {n.doors} doors, {n.beds} beds\nPlayer access: {(HasAccess(owner) ? "granted" : "key not yet shared")}";
         }));
     }
 
-    private static string DisplayName(NPCName owner) => NeuralNPC.neuralNPCs.TryGetValue(owner, out var npc) && npc != null
-        ? npc.GetFinalName() : owner.ToString();
+    private static string DisplayName(NPCName owner) => lastNames.TryGetValue(owner, out var name) && !string.IsNullOrWhiteSpace(name)
+        ? name : owner.ToString();
 
     internal static bool HasAccess(NPCName owner)
     {
-        if (WorldInfoManager.Instance == null || Player.Instance == null) return false;
+        if (!Ready || owner == NPCName.None) return false;
         if (WorldInfoManager.Instance.ownedPlots.Contains(owner)) return true;
         if (NeuralNPC.neuralNPCs.TryGetValue(owner, out var npc) && npc != null && npc.givenKeys) return true;
         var inventory = Player.Instance.worldInventory?.inventory;
-        return inventory != null && inventory.GetItemWithPredicate(i =>
-            i.TryGetItemComponent<ItemComponent_Key>(out var key) && key.target == owner) != null;
+        if (inventory != null)
+            foreach (var item in inventory.items)
+                if (item != null && item.TryGetItemComponent<ItemComponent_Key>(out var key) && key.target == owner) return true;
+        return false;
     }
 
-    internal static bool HasAccess(IEnumerable<NPCName> owners) => owners.Any(HasAccess);
+    internal static bool HasAccess(NPCName[] owners)
+    {
+        foreach (var owner in owners) if (HasAccess(owner)) return true;
+        return false;
+    }
 
     internal static void SyncObject(MonoBehaviour target)
     {
         if (target == null) return;
         Refresh();
-        if (!Plugin.EnabledSetting.Value || SerializationManager.loadingSave) return;
-        if (!tiles.TryGetValue(target.transform.GetVector2IntPosition(), out var area))
+        if (Ready) ApplyOwnership(target, null);
+    }
+
+    private static void ApplyOwnership(MonoBehaviour target, HashSet<NPCName>? access)
+    {
+        if (target == null) return;
+        if (!target.gameObject.activeInHierarchy || !tiles.TryGetValue(target.transform.GetVector2IntPosition(), out var area))
         {
             Forget(target);
             return;
         }
-        if (!originals.ContainsKey(target)) originals.Add(target, Capture(target));
+        if (!originals.TryGetValue(target, out var original)) originals.Add(target, original = new OwnershipSnapshot(target));
         var owners = area.Owners;
-        bool access = area.PlayerOwned || HasAccess(owners);
         switch (target)
         {
             case Door door:
-                if (door.owners == null || !door.owners.SequenceEqual(owners))
-                    door.owners = owners.ToList();
+                if (door.owners == null || door.owners.Count != owners.Length || !SameOwners(door.owners, owners))
+                    door.owners = new List<NPCName>(owners);
                 if (area.PublicAccess) door.isLocked = false;
                 break;
             case Bed bed:
-                // Native Bed has one owner slot. Preserve a current owner who belongs to the group;
-                // tile ownership and key permissions recognize every co-owner.
-                if (!owners.Contains(bed.owner)) bed.owner = owners.Length > 0 ? owners[0] : NPCName.None;
+                // Keep a valid native owner. Every co-owner retains tile access.
+                if (Array.IndexOf(owners, bed.owner) < 0) bed.owner = owners.Length > 0 ? owners[0] : NPCName.None;
                 break;
-            case Pickupable furniture: furniture.owned = !access; break;
+            case Pickupable furniture: furniture.owned = !Allowed(area, access); break;
             case WorldItem item:
-                // Loose items the player dropped retain their original unowned status.
-                originals[target]();
-                if (access) item.owned = false;
+                // A dropped item must never become owned when a key is removed.
+                item.owned = original.Owned && !Allowed(area, access);
                 break;
+        }
+    }
+
+    private static bool SameOwners(List<NPCName> current, NPCName[] owners)
+    {
+        for (int i = 0; i < owners.Length; i++) if (current[i] != owners[i]) return false;
+        return true;
+    }
+
+    private static bool Allowed(Area area, HashSet<NPCName>? access)
+    {
+        if (area.PlayerOwned) return true;
+        if (access == null) return HasAccess(area.Owners);
+        foreach (var owner in area.Owners) if (access.Contains(owner)) return true;
+        return false;
+    }
+
+    // WorldItem has no native all-items list. Track spawns cheaply and discover
+    // existing items on newly managed land, including after loading or re-enabling.
+    internal static void TrackItem(WorldItem item)
+    {
+        if (Plugin.EnabledSetting.Value && item != null) worldItems.Add(item);
+    }
+
+    private static void DiscoverItems(IEnumerable<Vector2Int> positions)
+    {
+        foreach (var position in positions)
+        {
+            if (!Turfs.TryGetTurfGameObjects(position, out var objects)) continue;
+            foreach (var go in objects)
+                if (go != null && go.TryGetComponent<WorldItem>(out var item)) TrackItem(item);
         }
     }
 
     private static void SyncAllObjects()
     {
-        foreach (var target in originals.Keys.ToArray())
-        {
-            if (target == null) originals.Remove(target!);
-            else SyncObject(target);
-        }
-        foreach (var door in Door.allDoors) SyncObject(door);
-        foreach (var bed in Bed.beds) SyncObject(bed);
-        foreach (var furniture in Pickupable.allPickupables) SyncObject(furniture);
-        foreach (var position in tiles.Keys)
-            foreach (var item in Turfs.GetTurfComponents<WorldItem>(position)) SyncObject(item);
+        foreach (var target in originals.Keys) if (target == null) destroyed.Add(target!);
+        foreach (var target in destroyed) originals.Remove(target);
+        destroyed.Clear();
+        worldItems.RemoveWhere(item => item == null);
+        if (tiles.Count == 0 && originals.Count == 0) return;
+        // Access is cached only for this synchronous pass. Gameplay queries see
+        // inventory changes immediately, even if the next refresh isn't due yet.
+        batchAccess.Clear();
+        foreach (var owner in ownerPositions.Keys)
+            if (world!.ownedPlots.Contains(owner)) batchAccess.Add(owner);
+        var inventory = Player.Instance.worldInventory?.inventory;
+        if (inventory != null && batchAccess.Count != ownerPositions.Count)
+            foreach (var item in inventory.items)
+                if (item != null && item.TryGetItemComponent<ItemComponent_Key>(out var key)) batchAccess.Add(key.target);
+        foreach (var door in Door.allDoors) ApplyOwnership(door, batchAccess);
+        foreach (var bed in Bed.beds) ApplyOwnership(bed, batchAccess);
+        foreach (var furniture in Pickupable.allPickupables) ApplyOwnership(furniture, batchAccess);
+        foreach (var item in worldItems) ApplyOwnership(item, batchAccess);
     }
 
-    private static Action Capture(MonoBehaviour target)
+    // A value snapshot avoids a closure and delegate for every managed object
+    // and every save. A default snapshot is a no-op for unmanaged objects.
+    internal readonly struct OwnershipSnapshot
     {
-        switch (target)
+        private readonly MonoBehaviour? target;
+        private readonly List<NPCName>? owners;
+        private readonly NPCName owner;
+        internal readonly bool Owned;
+
+        internal OwnershipSnapshot(MonoBehaviour target)
         {
-            case Door door:
-                var owners = door.owners;
-                return () => { if (door != null) door.owners = owners; };
-            case Bed bed:
-                var owner = bed.owner;
-                return () => { if (bed != null) bed.owner = owner; };
-            case Pickupable furniture:
-                bool furnitureOwned = furniture.owned;
-                return () => { if (furniture != null) furniture.owned = furnitureOwned; };
-            case WorldItem item:
-                bool itemOwned = item.owned;
-                return () => { if (item != null) item.owned = itemOwned; };
-            default: return () => { };
+            this.target = target;
+            owners = (target as Door)?.owners;
+            owner = target is Bed bed ? bed.owner : NPCName.None;
+            Owned = target is Pickupable furniture ? furniture.owned : target is WorldItem item && item.owned;
+        }
+
+        internal void Restore()
+        {
+            if (target == null) return;
+            switch (target)
+            {
+                case Door door: door.owners = owners!; break;
+                case Bed bed: bed.owner = owner; break;
+                case Pickupable furniture: furniture.owned = Owned; break;
+                case WorldItem item: item.owned = Owned; break;
+            }
         }
     }
 
-    internal static Action? BeforeSerialize(MonoBehaviour target)
+    internal static OwnershipSnapshot BeforeSerialize(MonoBehaviour target)
     {
-        if (!originals.TryGetValue(target, out var restore)) return null;
-        var reapply = Capture(target);
-        restore();
+        if (!originals.TryGetValue(target, out var original)) return default;
+        var reapply = new OwnershipSnapshot(target);
+        original.Restore();
         return reapply;
     }
 
     internal static void Forget(MonoBehaviour target)
     {
-        if (!originals.TryGetValue(target, out var restore)) return;
-        if (target != null) restore();
-        originals.Remove(target!);
+        if (originals.Remove(target, out var original)) original.Restore();
     }
 
     internal static HashSet<Vector2Int> GetPositions(NPCName owner)
     {
         Refresh();
-        var result = new HashSet<Vector2Int>(tiles.Where(kv => kv.Value.Owners.Contains(owner)).Select(kv => kv.Key));
+        if (!Ready) return new HashSet<Vector2Int>();
+        var result = ownerPositions.TryGetValue(owner, out var owned) ? new HashSet<Vector2Int>(owned) : new HashSet<Vector2Int>();
         foreach (var plot in Plot.allPlots)
         {
             if (plot == null || generatedPlots.Contains(plot) || plot.owners == null || !plot.owners.Contains(owner)) continue;
@@ -525,21 +789,35 @@ internal static class PropertyController
                 for (int x = plot.bounds.xMin; x < plot.bounds.xMax; x++)
                 {
                     var position = new Vector2Int(x, y);
-                    if (!tiles.TryGetValue(position, out var area) || area.Owners.Contains(owner)) result.Add(position);
+                    if (!tiles.ContainsKey(position)) result.Add(position);
                 }
         }
         return result;
     }
 
     internal static List<GameObject> FindObjects(NPCName owner, Predicate<GameObject> predicate) =>
-        GetPositions(owner).SelectMany(Turfs.GetTurfGameObjects).Where(g => g != null && predicate(g)).Distinct().ToList();
+        FindObjects(GetPositions(owner), predicate);
+
+    private static List<GameObject> FindObjects(HashSet<Vector2Int> positions, Predicate<GameObject> predicate)
+    {
+        var result = new List<GameObject>();
+        var seen = new HashSet<GameObject>();
+        foreach (var p in positions)
+        {
+            if (!Turfs.TryGetTurfGameObjects(p, out var objects)) continue;
+            foreach (var go in objects)
+                if (go != null && go.activeInHierarchy && predicate(go) && seen.Add(go)) result.Add(go);
+        }
+        return result;
+    }
 
     internal static Vector2Int FindPosition(NPCName owner, Predicate<GameObject> predicate)
     {
-        var objects = FindObjects(owner, g => predicate(g) && !Turfs.IsOccupiedByCharacter(g.transform.GetVector2IntPosition()));
+        var all = GetPositions(owner);
+        var objects = FindObjects(all, g => predicate(g) && !Turfs.IsOccupiedByCharacter(g.transform.GetVector2IntPosition()));
         if (objects.Count > 0) return objects[UnityEngine.Random.Range(0, objects.Count)].transform.GetVector2IntPosition();
-        var positions = GetPositions(owner).Where(p => Turfs.IsValidTurf(p) && !TurfCollider.HasImpassableCollider(p) && !Turfs.IsOccupiedByCharacter(p)).ToList();
-        if (positions.Count == 0) positions = GetPositions(owner).ToList();
+        var positions = all.Where(p => Turfs.IsValidTurf(p) && !TurfCollider.HasImpassableCollider(p) && !Turfs.IsOccupiedByCharacter(p)).ToList();
+        if (positions.Count == 0) positions.AddRange(all);
         // No property remains after a full transfer: keep the caller at their current
         // position instead of selecting a former home or indexing an empty list.
         if (positions.Count == 0) return NeuralNPC.neuralNPCs.TryGetValue(owner, out var npc) && npc != null
@@ -550,25 +828,38 @@ internal static class PropertyController
     internal static void UnlockObjects(NPCName owner)
     {
         foreach (var position in GetPositions(owner))
-            foreach (var go in Turfs.GetTurfGameObjects(position))
+        {
+            if (!Turfs.TryGetTurfGameObjects(position, out var objects)) continue;
+            foreach (var go in objects)
+            {
+                if (go == null || !go.activeInHierarchy) continue;
                 foreach (var component in go.GetComponents<IPlotUnlockable>())
                 {
-                    if (component is MonoBehaviour target && (target is Pickupable || target is WorldItem) && tiles.ContainsKey(position)) SyncObject(target);
-                    else component.PlotUnlock();
+                    if (tiles.ContainsKey(position))
+                    {
+                        // The single batch below applies derived permissions without
+                        // baking PlotUnlock into a managed object's original state.
+                        if (component is WorldItem item) { TrackItem(item); continue; }
+                        if (component is Pickupable) continue;
+                    }
+                    component.PlotUnlock();
                 }
-        foreach (var target in originals.Keys.ToArray()) SyncObject(target);
+            }
+        }
+        // Some newly spawned furniture may not yet have registered with Turfs.
+        SyncAllObjects();
     }
 
     internal static void OnNewDay(int day)
     {
         // Extend eligibility through the normal event. No NPCFunction, NeuralNPC,
         // Confrontation, or NPCRoutine implementation is patched or replaced.
-        if (!Plugin.EnabledSetting.Value || !Plugin.CustomKeyOffers.Value || SerializationManager.loadingSave || WalkUpManager.Instance == null) return;
+        if (!Ready || !Plugin.CustomKeyOffers.Value || WalkUpManager.Instance == null) return;
         Dirty = true;
         Refresh();
         foreach (var npc in NeuralNPC.neuralNPCs.Values)
         {
-            if (npc == null || !npc.IsCustomNPC() || npc.relationshipLevel < 80 || npc.givenKeys || !tiles.Values.Any(a => a.Owners.Contains(npc.npcName))) continue;
+            if (npc == null || !npc.IsCustomNPC() || npc.relationshipLevel < 80 || npc.givenKeys || !ownerPositions.ContainsKey(npc.npcName)) continue;
             if (WalkUpManager.Instance.HasConfrontation(npc.npcName)) continue;
             var executor = npc.GetComponent<NPCRoutineExecutor>();
             if (executor != null && executor.GetCurrentAndPreOverrideRoutines().Any(r =>

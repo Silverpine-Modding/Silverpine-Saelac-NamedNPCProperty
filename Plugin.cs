@@ -17,7 +17,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "Saelac.Silverpine.NamedNPCProperty";
     public const string PluginName = "Named NPC Property";
-    public const string PluginVersion = "1.3.0";
+    public const string PluginVersion = "1.3.1";
     internal static ManualLogSource Log = null!;
     internal static ConfigEntry<bool> EnabledSetting = null!, CustomKeyOffers = null!;
 
@@ -73,10 +73,31 @@ internal static class ZoneChangedPatch
 {
     private static IEnumerable<MethodBase> TargetMethods()
     {
-        foreach (string name in new[] { "Start", "OnDestroy", "SetZoneName", "RenameZone", "Deserialize" })
+        foreach (string name in new[] { "SetZoneName", "RenameZone", "Deserialize" })
             yield return AccessTools.Method(typeof(MapZone), name);
     }
     private static void Postfix() => PropertyController.Dirty = true;
+}
+
+[HarmonyPatch]
+internal static class ZoneLifetimePatch
+{
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return AccessTools.Method(typeof(MapZone), "Start");
+        yield return AccessTools.Method(typeof(MapZone), "OnDestroy");
+    }
+
+    private static void Postfix(MapZone __instance)
+    {
+        if (!string.IsNullOrEmpty(__instance.zoneName)) PropertyController.Dirty = true;
+    }
+}
+
+[HarmonyPatch(typeof(WorldItem), "Awake")]
+internal static class WorldItemSpawnPatch
+{
+    private static void Postfix(WorldItem __instance) => PropertyController.TrackItem(__instance);
 }
 
 [HarmonyPatch(typeof(TextInputUI), nameof(TextInputUI.Open))]
@@ -91,8 +112,9 @@ internal static class PlayerPropertyPatch
 {
     private static bool Prefix(Vector2Int position, ref bool __result)
     {
-        if (!PropertyController.TryOwners(position, out _)) return true;
-        __result = PropertyController.CanPlayerAccess(position);
+        bool access = PropertyController.CanPlayerAccess(position, out bool managed);
+        if (!managed) return true;
+        __result = access;
         return false;
     }
 }
@@ -142,18 +164,7 @@ internal static class PropertyPositionPatch
     }
 }
 
-// Populate ownership before door interactions and the native locking checks.
-[HarmonyPatch]
-internal static class DoorOwnershipPatch
-{
-    private static IEnumerable<MethodBase> TargetMethods()
-    {
-        foreach (string name in new[] { "TryLock", "TryUnlock", "OnInteract" })
-            yield return AccessTools.Method(typeof(Door), name);
-    }
-    private static void Prefix(Door __instance) => PropertyController.SyncObject(__instance);
-}
-
+// Door.Open, TryLock and TryUnlock each synchronize the current tile once.
 [HarmonyPatch(typeof(Door), "Open")]
 internal static class OwnedDoorOpenPatch
 {
@@ -176,8 +187,9 @@ internal static class TransferredDoorUnlockPatch
 {
     private static bool Prefix(Door __instance, GameObject caller, ref bool __result)
     {
-        if (!PropertyController.TryOwners(__instance.transform.GetVector2IntPosition(), out _)) return true;
-        __result = PropertyDoors.MayUnlock(__instance, caller);
+        bool allowed = PropertyDoors.MayUnlock(__instance, caller, out bool managed);
+        if (!managed) return true;
+        __result = allowed;
         if (__result) __instance.isLocked = false;
         return false;
     }
@@ -197,7 +209,7 @@ internal static class LocalKnockPatch
 [HarmonyPatch(typeof(Door), nameof(Door.OnSteppedOn))]
 internal static class OwnedDoorEntryPatch
 {
-    private static bool Prefix(Door __instance, GameObject caller) => caller != Player.Instance.gameObject ||
+    private static bool Prefix(Door __instance, GameObject caller) => !__instance.isLocked || Player.Instance == null || caller != Player.Instance.gameObject ||
         (!PropertyController.IsPublic(__instance.transform.GetVector2IntPosition()) &&
          !PropertyController.CanPlayerAccess(__instance.transform.GetVector2IntPosition()));
 }
@@ -205,17 +217,19 @@ internal static class OwnedDoorEntryPatch
 [HarmonyPatch(typeof(Bed), nameof(Bed.OnInteract))]
 internal static class BedPermissionPatch
 {
-    private static void Prefix(Bed __instance, out Action? __state)
+    private static void Prefix(Bed __instance, out int? __state)
     {
         __state = null;
         PropertyController.SyncObject(__instance);
-        if (!PropertyController.CanPlayerAccess(__instance.transform.GetVector2IntPosition())) return;
-        int hours = __instance.remainingFreeForUseHours;
-        __state = () => { if (__instance != null) __instance.remainingFreeForUseHours = hours; };
+        if (__instance.remainingFreeForUseHours > 0 || !PropertyController.CanPlayerAccess(__instance.transform.GetVector2IntPosition())) return;
+        __state = __instance.remainingFreeForUseHours;
         // Reuse the native invitation permission for this call. Roof/cold/tiredness checks still run.
-        __instance.remainingFreeForUseHours = Math.Max(1, hours);
+        __instance.remainingFreeForUseHours = 1;
     }
-    private static void Finalizer(Action? __state) => __state?.Invoke();
+    private static void Finalizer(Bed __instance, int? __state)
+    {
+        if (__state.HasValue && __instance != null) __instance.remainingFreeForUseHours = __state.Value;
+    }
 }
 
 [HarmonyPatch(typeof(UpperNotificationUI), nameof(UpperNotificationUI.OneOff))]
@@ -237,8 +251,8 @@ internal static class SaveOwnershipPatch
     {
         foreach (Type type in Types) yield return AccessTools.Method(type, "Serialize");
     }
-    private static void Prefix(MonoBehaviour __instance, out Action? __state) => __state = PropertyController.BeforeSerialize(__instance);
-    private static void Finalizer(Action? __state) => __state?.Invoke();
+    private static void Prefix(MonoBehaviour __instance, out PropertyController.OwnershipSnapshot __state) => __state = PropertyController.BeforeSerialize(__instance);
+    private static void Finalizer(PropertyController.OwnershipSnapshot __state) => __state.Restore();
 }
 
 [HarmonyPatch]
@@ -249,5 +263,11 @@ internal static class ReadOwnershipPatch
         foreach (Type type in SaveOwnershipPatch.Types) yield return AccessTools.Method(type, "Deserialize");
     }
     private static void Prefix(MonoBehaviour __instance) => PropertyController.Forget(__instance);
-    private static void Postfix() => PropertyController.Dirty = true;
+    private static void Postfix(MonoBehaviour __instance)
+    {
+        if (__instance is WorldItem item) PropertyController.TrackItem(item);
+        // Object data never changes zone ownership. Loading already schedules
+        // a world refresh, and live imports can synchronize just this object.
+        if (!SerializationManager.loadingSave) PropertyController.SyncObject(__instance);
+    }
 }

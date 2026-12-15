@@ -1,4 +1,4 @@
-# Named NPC Property 1.3.0
+# Named NPC Property 1.3.1
 
 [Download the latest release](https://github.com/Silverpine-Modding/Silverpine-Saelac-NamedNPCProperty/releases/latest)
 
@@ -13,7 +13,7 @@ Mark selected properties public to keep their doors unlocked while retaining NPC
 ## Requirements and installation
 
 - Silverpine 1.7.3 and BepInEx 5.
-- [Modding Tools 1.10.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases). Built against 1.13.1.
+- [Modding Tools 1.10.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases). Built against 1.15.0.
 - Close Silverpine and extract the release ZIP's `NamedNPCProperty` folder into
   `BepInEx/plugins/`. Alternatively, place the standalone `NamedNPCProperty.dll`
   and this README in `BepInEx/plugins/NamedNPCProperty/`.
@@ -134,12 +134,16 @@ such as `Redmere Family House - Guest Wing` can have different owners.
 Explicit mappings take priority over automatic name matching. Select an existing
 mapping to edit its name or owners. **Remove save mapping** restores matching
 global defaults, or automatic matching if no global rule applies. Changing a mapping's name releases its old name;
-rename the tiles as well if you want them to keep matching.
+rename the tiles as well if you want them to keep matching. If the destination
+already has a mapping in that scope, the editor keeps both mappings unchanged.
+Select the destination directly to edit it.
 
 The **Search** field under **Detected properties** filters the property list as
 you type. It matches partial property names without regard to capitalization;
 **Clear** restores the complete list. This filter is separate from NPC search
-and the editable property tile name.
+and the editable property tile name. **This save** shows the effective settings
+for this world. **Global** shows the global defaults even when this save overrides
+them. A save-only mapping has no owners selected in the global view.
 
 The menu occupies almost the entire scaled screen. Separate columns hold the
 property list, property settings, and owners, each with its own scrolling area.
@@ -282,6 +286,8 @@ They affect only the loaded world, including when the previous owners came
 from a global family mapping. The global JSON remains unchanged.
 Transfers preserve public/private settings on the transferred tiles, including
 room exceptions, while assigning every transferred room to the recipient.
+A private wing keeps its policy even if only its subrooms have tiles. New rooms
+built under that wing after the transfer inherit the same policy.
 Apply changes to the public checkbox separately before transferring; the transfer
 button uses the property's saved access settings.
 You can also transfer automatically named tiles manually by replacing their
@@ -368,6 +374,7 @@ parent property alone does not qualify an NPC in another zone or building.
   the same full zone name when you want them to work together.
 - Disconnected areas with identical names cannot answer each other's knocks.
 - The player must remain beside the door when selecting a dialog action.
+  An old prompt stops working if the door opens, unlocks, or becomes inactive.
 
 An eligible owner receives the game's existing `RoutineArgument_AnswerDoor`
 routine, sounds, and memory. Repeated knocks do not restart a local answer
@@ -391,8 +398,10 @@ vanilla zone names whose original behavior is preserved.
 them, select one to see the matching problem, and assign an explicit owner.
 For example, `Fish's Abode` remains visible if Fish is missing or the name
 does not match a loaded NPC. No ownership is guessed for unmatched names.
-Normal scans run every two seconds and after zone changes/load; doors and beds
-synchronize before use. Only an explicit rescan searches the whole active scene.
+Every two seconds the plugin checks registered zone labels, active tiles and
+character names. It reuses the current indexes when those inputs are unchanged.
+Edits and loading trigger a fresh scan. Doors and beds synchronize before use.
+Only an explicit rescan searches the whole active scene.
 
 Main-menu settings are also available at **Modding Tools > Named NPC Property**.
 The configuration file is generated at:
@@ -437,6 +446,7 @@ Silverpine installation. The plugin references the installed game, BepInEx,
 and Modding Tools assemblies. Use a .NET 9 SDK for the checks.
 
 The test project also compiles the unmodified native `NPCFunction_OfferBed.cs`
+and `RoutineArgument_LockAllDoors.cs`
 from your local AssetRipper script export at
 `export/AssetRipper_export_20260722_191903/Scripts/Assembly-CSharp/` beneath the
 game root. Adjust that reference in `Tests/NamedNPCProperty.Tests.csproj` if
@@ -451,7 +461,7 @@ dotnet build 'Plugin Development/NamedNPCProperty/Tests/NamedNPCProperty.Tests.c
 dotnet 'Plugin Development/NamedNPCProperty/Tests/bin/Release/net9.0/NamedNPCProperty.Tests.dll'
 ```
 
-The **361 automated checks** execute the actual ownership controller, name
+The **395 automated checks** execute the actual ownership controller, name
 matcher, transfer, door and sleepover handlers, mapping codec, and metadata store against
 a small simulated world. They cover owner/key changes, rollback, player rights,
 shared owners, version 1 save migration, and local knock boundaries. Sleepover
@@ -476,7 +486,23 @@ Public-access tests run the unmodified exported native `RoutineArgument_LockAllD
 against shared public/private rooms, check entry versus ownership permissions,
 preserve access settings through transfers and rollback, and verify legacy save
 and JSON migration, disabled/loading behavior, and compiled door-patch connections.
-These are automated regression/compatibility checks, not a live Unity playtest.
+Additional checks cover cache invalidation, item discovery, duplicate mapping
+names, nested room transfers, save boundaries and registration cleanup.
+Unity rendering and live gameplay require a separate in-game check.
+
+### Repeating the performance measurements
+
+Run the test executable with the optional benchmark flag after building.
+
+```powershell
+$env:DOTNET_TieredCompilation = '0'
+dotnet 'Plugin Development/NamedNPCProperty/Tests/bin/Release/net9.0/NamedNPCProperty.Tests.dll' --benchmark
+```
+
+The benchmark runs the controller with 48 NPCs, 4,800 named tiles, 96 room
+labels, 24 explicit mappings, 384 objects and 40 inventory items. It reports
+median time and managed allocations per call across five warmed batches.
+The test doubles do not simulate Unity rendering, native engine calls or frame rate.
 
 Recommended in-game check: label a small property with a bed and door, assign two
 owners, confirm protection before receiving either key, receive a key at the

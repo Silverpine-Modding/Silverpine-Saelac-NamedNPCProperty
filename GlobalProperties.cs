@@ -11,8 +11,8 @@ namespace NamedNPCProperty;
 internal static class GlobalProperties
 {
     private static string filePath = "";
-    private static List<PropertyRule> rules = new();
-    internal static IReadOnlyList<PropertyRule> Rules => rules;
+    internal static PropertyRuleIndex Index { get; private set; } = PropertyRuleIndex.Empty;
+    internal static IReadOnlyList<PropertyRule> Rules => Index.Rules;
     internal static string Status { get; private set; } = "";
 
     [DataContract]
@@ -34,18 +34,18 @@ internal static class GlobalProperties
     internal static void Initialize(string path)
     {
         filePath = path;
-        rules = new List<PropertyRule>();
+        Index = PropertyRuleIndex.Empty;
         try
         {
-            if (!File.Exists(filePath)) WriteRules(rules);
+            if (!File.Exists(filePath)) WriteRules(Rules);
             Reload();
         }
         catch (Exception ex) { ReportLoadError(ex); }
     }
 
-    internal static void ReloadSafely()
+    internal static void ReloadSafely(bool refresh = true)
     {
-        try { Reload(); }
+        try { Reload(refresh); }
         catch (Exception ex) { ReportLoadError(ex); }
     }
 
@@ -55,25 +55,23 @@ internal static class GlobalProperties
         Plugin.Log.LogWarning(Status + " Previously loaded global mappings are retained.");
     }
 
-    internal static int Reload()
+    internal static int Reload(bool refresh = true)
     {
         var next = ReadRules(); // Leave the active rules intact if parsing fails.
-        rules = next;
-        Status = $"Loaded {rules.Count} global property mapping(s).";
+        Index = new PropertyRuleIndex(next);
+        Status = $"Loaded {Rules.Count} global property mapping(s).";
         PropertyController.Dirty = true;
-        PropertyController.Refresh();
-        return rules.Count;
+        if (refresh) PropertyController.Refresh();
+        return Rules.Count;
     }
 
     internal static void SaveRule(string label, IEnumerable<string> owners, string? previousName = null, bool playerOwned = false, bool publicAccess = false)
     {
-        var rule = Validate(label, owners, playerOwned, publicAccess);
+        var rule = PropertyRule.Create(label, owners, playerOwned, publicAccess);
         // Read before editing so manual file edits are retained and an invalid file
         // is never silently overwritten by the editor's last successful snapshot.
         var next = ReadRules();
-        next.RemoveAll(r => r.Name.Equals(rule.Name, StringComparison.OrdinalIgnoreCase) ||
-            (previousName != null && r.Name.Equals(PropertyNames.Normalize(previousName), StringComparison.OrdinalIgnoreCase)));
-        next.Add(rule);
+        PropertyRule.ApplyEdit(next, rule, previousName);
         Commit(next);
     }
 
@@ -86,24 +84,12 @@ internal static class GlobalProperties
 
     private static void Commit(List<PropertyRule> next)
     {
-        if (next.Count > 4096) throw new InvalidDataException("Too many global property mappings (maximum 4096).");
+        var validated = new PropertyRuleIndex(next);
         WriteRules(next); // Publish in memory only after the file is safely replaced.
-        rules = next;
-        Status = $"Saved {rules.Count} global property mapping(s). Changes apply across saves.";
+        Index = validated;
+        Status = $"Saved {Rules.Count} global property mapping(s). Changes apply across saves.";
         PropertyController.Dirty = true;
         PropertyController.Refresh();
-    }
-
-    private static PropertyRule Validate(string label, IEnumerable<string> owners, bool playerOwned, bool publicAccess)
-    {
-        string name = PropertyNames.Normalize(label);
-        if (name.Length == 0 || name.Length > 200) throw new InvalidDataException("Enter a global property name (up to 200 characters).");
-        if (owners == null) throw new InvalidDataException("Global property owners must be a list of full NPC names.");
-        var selected = owners.Select(PropertyNames.Normalize).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (selected.Count > 1024 || selected.Any(n => n.Length == 0 || n.Length > 200))
-            throw new InvalidDataException("Each global owner needs a full NPC name of 1-200 characters (maximum 1024 owners).");
-        if (selected.Count == 0 && !playerOwned) throw new InvalidDataException("Select the player or at least one NPC owner.");
-        return new PropertyRule { Name = name, Owners = selected, PlayerOwned = playerOwned, PublicAccess = publicAccess };
     }
 
     private static List<PropertyRule> ReadRules()
@@ -111,16 +97,42 @@ internal static class GlobalProperties
         if (string.IsNullOrEmpty(filePath)) throw new InvalidOperationException("Global property storage is not initialized.");
         if (!File.Exists(filePath)) return new List<PropertyRule>();
         if (new FileInfo(filePath).Length > 4 * 1024 * 1024) throw new InvalidDataException("The global property file exceeds 4 MB.");
-        using var stream = File.OpenRead(filePath);
+        string json = File.ReadAllText(filePath, new UTF8Encoding(false, true));
+        RequireSingleDocument(json);
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
         var document = (Document?)new DataContractJsonSerializer(typeof(Document)).ReadObject(stream);
         if (document == null || document.Version != 1 || document.Properties == null)
             throw new InvalidDataException("The global property file needs version 1 and a properties list.");
-        if (document.Properties.Count > 4096) throw new InvalidDataException("Too many global property mappings (maximum 4096).");
+        if (document.Properties.Count > PropertyRule.MaxRules) throw new InvalidDataException("Too many global property mappings (maximum 4096).");
         var next = document.Properties.Select(e => e == null ? throw new InvalidDataException("A global property entry cannot be null.") :
-            Validate(e.Name, e.Owners, e.PlayerOwned, e.PublicAccess)).ToList();
+            PropertyRule.Create(e.Name, e.Owners, e.PlayerOwned, e.PublicAccess)).ToList();
         if (next.Select(r => r.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != next.Count)
             throw new InvalidDataException("Global property names must be unique.");
         return next;
+    }
+
+    // DataContractJsonSerializer accepts concatenated root objects on some
+    // runtimes. Reject trailing data before an editor save can discard it.
+    private static void RequireSingleDocument(string json)
+    {
+        int depth = 0;
+        bool quoted = false, complete = false;
+        for (int i = 0; i < json.Length; i++)
+        {
+            char c = json[i];
+            if (quoted)
+            {
+                if (c == '\\') i++;
+                else if (c == '"') quoted = false;
+                continue;
+            }
+            if (char.IsWhiteSpace(c)) continue;
+            if (complete || (depth == 0 && c != '{')) throw new InvalidDataException("Expected one global property document.");
+            if (c == '"') quoted = true;
+            else if (c == '{') depth++;
+            else if (c == '}' && --depth == 0) complete = true;
+        }
+        if (!complete) throw new InvalidDataException("Incomplete global property document.");
     }
 
     private static void WriteRules(IReadOnlyList<PropertyRule> next)

@@ -35,7 +35,7 @@ internal static class PropertySleepovers
         PropertyController.Dirty = true;
         PropertyController.Refresh();
         int count = 0;
-        foreach (var bed in Bed.beds.ToArray())
+        foreach (var bed in Bed.beds)
         {
             if (bed == null || !bed.gameObject.activeInHierarchy ||
                 !PropertyController.TryOwners(bed.transform.GetVector2IntPosition(), out var owners) ||

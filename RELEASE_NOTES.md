@@ -1,72 +1,51 @@
-# Named NPC Property 1.3.0
+# Named NPC Property 1.3.1
 
-A larger property editor and public spaces that keep their NPC owners while
-leaving doors unlocked.
+This update reduces background work in large settlements and fixes ownership
+and door-access issues when editing, transferring, or loading properties.
 
 ## Changes
 
-- Expand the menu from 1160 x 900 to 1840 x 1016 design units, within the
-  resolution-scaled 1920 x 1080 canvas. Separate scrolling columns hold the
-  searchable property list, settings, and searchable owner list.
-- Add **Public property: keep doors unlocked** to save-specific and global
-  mappings. Applying it unlocks matching doors and blocks subsequent native
-  `LockOwnedDoors` and `LockAllDoors` locking attempts.
-- Keep NPC ownership and normal building, bed, furniture, and key permissions.
-  Public entry does not grant ownership privileges or trigger a private-space
-  accusation. Doors can still close normally.
-- Allow private rooms inside public properties through more specific mappings.
-  Existing save/global precedence also applies to public/private status.
-- Preserve public/private room policies when transferring a building to another
-  NPC or the player. Turning public access off restores normal lock behavior;
-  it does not immediately lock the door.
-- Store public settings in version 3 world metadata and optional `publicAccess`
-  fields in global JSON. Existing version 1/2 saves and JSON without the new
-  field load with private access.
-- Preserve vanilla handling for unmapped buildings, compact property boxes,
-  shared keys and invitations, local knocking, and the Modding Tools lifecycle.
-  Native NPC functions and routines remain unpatched.
+- Reuse the detected property list, search results, and NPC roster between
+  edits. The global view now shows the correct owners and public status even
+  when this save overrides them.
+- Reuse unchanged plot objects and compact rectangular buildings in one pass.
+  Adding a floor tile only searches newly managed land for existing items.
+- Check the player's inventory once per batch of furniture and items. Door
+  and building interactions still see newly gained or removed keys immediately.
+- Preserve private wings and nested public rooms during transfers, including
+  rooms without their own loaded floor tiles. A failed rename rolls back tiles
+  that already changed.
+- Prevent an edited mapping from overwriting a different mapping during a rename.
+  Reject oversized owner lists and concatenated global JSON documents before
+  writing. Previously loaded global settings remain active if a reload fails.
+- Keep per-save mappings within their world, restore original ownership on
+  inactive objects, and ignore old knock prompts once a door opens or unlocks.
+- Keep existing save formats, vanilla property handling, and the Modding Tools
+  bootstrap lifecycle. The plugin leaves native NPC functions and routines intact.
 
-## Using public properties
+## Performance and validation
 
-Open **Inventory > Mods > Named NPC Property > Property names and owners**.
-Select **This save** or **Global: all saves**, select a property and its owners,
-then check **Public property: keep doors unlocked** and apply/save the settings.
-For a private bedroom, create a more specific room mapping in the same scope
-and leave public access off. Make sure the bedroom door's tile uses that zone.
+In a simulated world with 48 NPCs, 4,800 tiles, 384 objects, and 40 inventory
+items, a periodic refresh allocated **4,224 bytes**, down from **2,056,737 bytes**
+in 1.3.0. Repeated requests for the unchanged property list allocated **zero bytes**
+in the test harness. The README includes the benchmark command.
 
-Public status affects every matching door, including an explicitly mapped
-special-key door. No properties become public merely by installing the update.
-Transfers use saved public/private settings; apply access changes separately.
+Both Release builds completed with zero warnings and errors. All **395 automated
+checks** passed, including the game's exported sleepover and lock-all-doors
+actions, save compatibility, and installed assembly checks. These measurements
+cover the .NET test harness. Live Unity gameplay, rendering, and frame rate
+were not tested.
 
 ## Installation
 
 Requires Silverpine 1.7.3, BepInEx 5, and
 [Modding Tools 1.10.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases).
-Built against Modding Tools 1.13.1.
+Built against Modding Tools 1.15.0.
 
-Close the game and extract `NamedNPCProperty-1.3.0.zip` into `BepInEx/plugins/`.
+Close Silverpine and extract `NamedNPCProperty-1.3.1.zip` into `BepInEx/plugins/`.
 The archive contains the `NamedNPCProperty` folder with the DLL and README.
 Alternatively, replace `BepInEx/plugins/NamedNPCProperty/NamedNPCProperty.dll`
 with the standalone DLL. Keep one installed copy and restart the game.
-
-Save your game after editing save-specific settings or transferring property.
-Global changes are written immediately to
-`BepInEx/config/NamedNPCProperty/global-properties.json`; releases do not replace
-that file. Game assemblies, exported game source, and player data are not included.
-
-## Validation
-
-- Release build completed with zero warnings and errors.
-- All 361 automated ownership, public-access, global JSON, native-action,
-  rectangle, and installed-assembly checks passed.
-- Public/private room tests execute the game's unmodified LockAllDoors action.
-- Compatibility checks verify the door patch targets and persistent Modding
-  Tools lifecycle. Existing permissions, vanilla preservation, and save migration
-  regression checks pass.
-- Live Unity gameplay and rendering still need in-game testing.
-
-## SHA-256
-
-`NamedNPCProperty.dll`: `197BE6D5B67490C4CEB04937521BCA5F8A3560FD10760466537814A86E29E95E`
+Your existing saves and global mapping file can stay in place.
 
 Created by **Saelac and ChatGPT**.

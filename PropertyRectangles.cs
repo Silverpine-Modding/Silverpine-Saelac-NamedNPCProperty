@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -8,13 +9,16 @@ internal static class PropertyRectangles
 {
     internal static IReadOnlyList<BoundsInt> Build(IEnumerable<Vector2Int> positions)
     {
-        var cells = positions.Distinct().ToArray();
-        var remaining = new HashSet<Vector2Int>(cells);
+        var remaining = new HashSet<Vector2Int>(positions);
+        if (remaining.Count == 0) return Array.Empty<BoundsInt>();
+        if (TryRectangle(remaining, remaining.Count, out var whole)) return new[] { whole };
         var result = new List<BoundsInt>();
-        foreach (var first in cells)
+        var connected = new List<Vector2Int>();
+        foreach (var first in remaining.ToArray())
         {
             if (!remaining.Remove(first)) continue;
-            var connected = new List<Vector2Int> { first };
+            connected.Clear();
+            connected.Add(first);
             void Add(int x, int y)
             {
                 var next = new Vector2Int(x, y);
@@ -27,6 +31,11 @@ internal static class PropertyRectangles
                 if (p.x < int.MaxValue) Add(p.x + 1, p.y);
                 if (p.y > int.MinValue) Add(p.x, p.y - 1);
                 if (p.y < int.MaxValue) Add(p.x, p.y + 1);
+            }
+            if (TryRectangle(connected, connected.Count, out var rectangle))
+            {
+                result.Add(rectangle);
+                continue;
             }
             var component = connected.ToArray();
             var horizontal = Sweep(component, false);
@@ -41,6 +50,26 @@ internal static class PropertyRectangles
         return result.OrderBy(r => r.yMin).ThenBy(r => r.xMin).ToArray();
     }
 
+    // Unique cells fill their bounding box exactly iff its area equals their
+    // count. This bypasses both sorts and the flood fill for rectangular plots.
+    private static bool TryRectangle(IEnumerable<Vector2Int> cells, int count, out BoundsInt rectangle)
+    {
+        int left = int.MaxValue, bottom = int.MaxValue, right = int.MinValue, top = int.MinValue;
+        rectangle = default;
+        foreach (var cell in cells)
+        {
+            left = Math.Min(left, cell.x);
+            bottom = Math.Min(bottom, cell.y);
+            right = Math.Max(right, cell.x);
+            top = Math.Max(top, cell.y);
+            if ((long)right - left >= count || (long)top - bottom >= count) return false;
+        }
+        int width = right - left + 1, height = top - bottom + 1;
+        if ((long)width * height != count) return false;
+        rectangle = new BoundsInt(left, bottom, 0, width, height, 1);
+        return true;
+    }
+
     private static long Compactness(IEnumerable<BoundsInt> rectangles) => rectangles.Sum(r =>
     {
         long area = (long)(r.xMax - r.xMin) * (r.yMax - r.yMin);
@@ -51,16 +80,21 @@ internal static class PropertyRectangles
     {
         var rectangles = new List<BoundsInt>();
         var active = new Dictionary<(int start, int end), int>();
-        int previousRow = 0;
-        foreach (var row in cells.GroupBy(p => transpose ? p.x : p.y).OrderBy(g => g.Key))
+        var continuing = new Dictionary<(int start, int end), int>();
+        if (transpose)
+            for (int i = 0; i < cells.Length; i++) cells[i] = new Vector2Int(cells[i].y, cells[i].x);
+        Array.Sort(cells, (a, b) => a.y != b.y ? a.y.CompareTo(b.y) : a.x.CompareTo(b.x));
+        int previousRow = 0, cursor = 0;
+        while (cursor < cells.Length)
         {
-            if ((long)row.Key != (long)previousRow + 1) active.Clear();
-            var continuing = new Dictionary<(int start, int end), int>();
-            var columns = row.Select(p => transpose ? p.y : p.x).OrderBy(x => x).ToArray();
-            int start = columns[0], end = start;
-            for (int i = 1; i <= columns.Length; i++)
+            int row = cells[cursor].y;
+            if ((long)row != (long)previousRow + 1) active.Clear();
+            continuing.Clear();
+            while (cursor < cells.Length && cells[cursor].y == row)
             {
-                if (i < columns.Length && (long)columns[i] == (long)end + 1) { end = columns[i]; continue; }
+                int start = cells[cursor++].x, end = start;
+                while (cursor < cells.Length && cells[cursor].y == row && (long)cells[cursor].x == (long)end + 1)
+                    end = cells[cursor++].x;
                 var span = (start, end);
                 if (active.TryGetValue(span, out int index))
                 {
@@ -71,17 +105,19 @@ internal static class PropertyRectangles
                 else
                 {
                     index = rectangles.Count;
-                    rectangles.Add(new BoundsInt(start, row.Key, 0, end - start + 1, 1, 1));
+                    rectangles.Add(new BoundsInt(start, row, 0, end - start + 1, 1, 1));
                 }
                 continuing.Add(span, index);
-                if (i < columns.Length) start = end = columns[i];
             }
-            active = continuing;
-            previousRow = row.Key;
+            (active, continuing) = (continuing, active);
+            previousRow = row;
         }
         if (transpose)
-            return rectangles.Select(r => new BoundsInt(r.yMin, r.xMin, 0,
-                r.yMax - r.yMin, r.xMax - r.xMin, 1)).ToList();
+            for (int i = 0; i < rectangles.Count; i++)
+            {
+                var r = rectangles[i];
+                rectangles[i] = new BoundsInt(r.yMin, r.xMin, 0, r.yMax - r.yMin, r.xMax - r.xMin, 1);
+            }
         return rectangles;
     }
 }

@@ -122,7 +122,6 @@ public class Door : UnityEngine.MonoBehaviour
     public void SetSpecialKey(string name) => keyItem = name;
     public bool TryLock(UnityEngine.GameObject caller)
     {
-        NamedNPCProperty.PropertyController.SyncObject(this);
         if (!NamedNPCProperty.PropertyDoors.AllowLock(this)) return false;
         if (!caller.TryGetComponent<NeuralNPC>(out var npc) || !owners.Contains(npc.npcName)) return false;
         isLocked = true;
@@ -182,7 +181,8 @@ public class Item
 {
     public string name = "";
     public ItemComponent_Key? key;
-    public bool TryGetItemComponent<T>(out T result) where T : class { result = (key as T)!; return result != null; }
+    public static int Probes;
+    public bool TryGetItemComponent<T>(out T result) where T : class { Probes++; result = (key as T)!; return result != null; }
 }
 public class Inventory
 {
@@ -227,6 +227,12 @@ public static class Turfs
 {
     public static readonly Dictionary<UnityEngine.Vector2Int, List<UnityEngine.GameObject>> Objects = new();
     public static readonly HashSet<UnityEngine.Vector2Int> Occupied = new();
+    public static int Lookups;
+    public static bool TryGetTurfGameObjects(UnityEngine.Vector2Int position, out List<UnityEngine.GameObject> result)
+    {
+        Lookups++;
+        return Objects.TryGetValue(position, out result!);
+    }
     public static List<UnityEngine.GameObject> GetTurfGameObjects(UnityEngine.Vector2Int position) => Objects.TryGetValue(position, out var result) ? result : new();
     public static IEnumerable<T> GetTurfComponents<T>(UnityEngine.Vector2Int position) => GetTurfGameObjects(position).SelectMany(g => g.GetComponents<T>());
     public static bool IsValidTurf(UnityEngine.Vector2Int position) => Objects.ContainsKey(position);
@@ -247,7 +253,13 @@ public class PersistentEntity : UnityEngine.MonoBehaviour { }
 public class TurfRegistrar : UnityEngine.MonoBehaviour
 {
     public bool preventRegistration;
-    public void OnObjectPoolDestroy() { preventRegistration = false; }
+    public int Unregisters;
+    public void OnObjectPoolDestroy()
+    {
+        Unregisters++;
+        if (Turfs.Objects.TryGetValue(transform.position, out var list)) list.Remove(gameObject);
+        preventRegistration = false;
+    }
 }
 namespace Silverpine.ModdingTools
 {
