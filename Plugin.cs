@@ -17,7 +17,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "Saelac.Silverpine.NamedNPCProperty";
     public const string PluginName = "Named NPC Property";
-    public const string PluginVersion = "1.3.1";
+    public const string PluginVersion = "1.4.0";
     internal static ManualLogSource Log = null!;
     internal static ConfigEntry<bool> EnabledSetting = null!, CustomKeyOffers = null!;
 
@@ -168,7 +168,8 @@ internal static class PropertyPositionPatch
 [HarmonyPatch(typeof(Door), "Open")]
 internal static class OwnedDoorOpenPatch
 {
-    private static void Prefix(Door __instance, GameObject caller) => PropertyDoors.BeforeOpen(__instance, caller);
+    private static void Prefix(Door __instance, GameObject caller, out bool __state) => __state = PropertyDoors.BeforeOpen(__instance, caller);
+    private static void Finalizer(Door __instance, bool __state) => PropertyDoors.AfterOpen(__instance, __state);
 }
 
 [HarmonyPatch(typeof(Door), nameof(Door.TryLock))]

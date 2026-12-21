@@ -42,6 +42,12 @@ internal static class GlobalPropertyChecks
             PropertyStore.DeleteRule("Test Family House");
             check(bed.owner == NPCName.Custom2 && door.owners.SequenceEqual(new[] { NPCName.Custom2, NPCName.Custom3 }), "removing a local mapping reveals global defaults immediately");
             PropertyStore.SaveRule("Test Family House - Bedroom", new[] { "Mara Vell" });
+            var guest = NeuralNPC.neuralNPCs[NPCName.Hayden];
+            var previousPosition = guest.transform.position;
+            guest.transform.position = bed.transform.position;
+            check(PropertyController.LocalDoorOccupants(door, 12).Contains(guest) && !door.owners.Contains(guest.npcName),
+                "a save-specific bedroom and a global family entrance share a building for visiting NPCs");
+            guest.transform.position = previousPosition;
             GlobalProperties.DeleteRule("Test Family House - Bedroom");
             check(bed.owner == NPCName.Custom1, "removing a global mapping preserves a local room override");
             PropertyStore.DeleteRule("Test Family House - Bedroom");

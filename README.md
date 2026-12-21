@@ -1,11 +1,11 @@
-# Named NPC Property 1.3.1
+# Named NPC Property 1.4.0
 
 [Download the latest release](https://github.com/Silverpine-Modding/Silverpine-Saelac-NamedNPCProperty/releases/latest)
 
 BepInEx plugin for Silverpine 1.7.3. Assign NPC property using tile zone names,
 or create a custom property name and select multiple owners through Modding Tools.
 Transfer property by replacing the owner name on its tiles, with immediate
-updates to NPC or player access. Custom doors support local zone-based knocking.
+updates to NPC or player access. Any NPC inside a connected property can answer a knock, including visitors in other rooms.
 Overnight invitations from any co-owner cover the shared property's beds.
 Keep ownership in one save, or define global family mappings shared across saves.
 Mark selected properties public to keep their doors unlocked while retaining NPC ownership.
@@ -13,7 +13,7 @@ Mark selected properties public to keep their doors unlocked while retaining NPC
 ## Requirements and installation
 
 - Silverpine 1.7.3 and BepInEx 5.
-- [Modding Tools 1.10.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases). Built against 1.15.0.
+- [Modding Tools 1.10.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases). Built against 1.15.1.
 - Close Silverpine and extract the release ZIP's `NamedNPCProperty` folder into
   `BepInEx/plugins/`. Alternatively, place the standalone `NamedNPCProperty.dll`
   and this README in `BepInEx/plugins/NamedNPCProperty/`.
@@ -69,8 +69,8 @@ covers only actual owned tiles: courtyards, gaps, and neighboring owners stay
 outside it. Complex outlines still require multiple rectangles.
 
 Room labels can share a compact plot box when their owners match. Door knocking
-continues to use the exact connected room zone, and transfers and permissions
-continue to use individual tiles. Vanilla plots keep their original bounds.
+uses the connected property, even when a room has different owners. Transfers
+and permissions still use individual tiles. Vanilla plots keep their original bounds.
 Existing saves rebuild these boxes automatically after restarting with the update.
 
 ## Preserving vanilla properties
@@ -336,7 +336,7 @@ When an NPC grants the native **sleepover invitation**, every existing active be
 on tiles owned or co-owned by that NPC receives **24 in-game hours** of sleep
 permission. The bed's single internal owner field does not restrict which
 co-owner can invite you. This covers all their named properties and rooms;
-it does not use the door-knocking zone or hearing-distance restrictions.
+it does not use the door-knocking connectivity or hearing-distance restrictions.
 
 An invitation excludes tiles assigned solely to another NPC, including a more
 specific room override or property transferred away before the invitation.
@@ -358,30 +358,41 @@ invitation or the usual ownership/key access.
 
 ## Local door knocking
 
-For a locked door on managed property, the native **Knock on the Door** and
-**Bang on the Door** choices can call a current owner. The NPC must occupy the
-door's **exact zone name**, within the same connected group of labeled tiles.
-Tiles connect through their four cardinal neighbors. Matching the owner or
-parent property alone does not qualify an NPC in another zone or building.
+Any active NPC inside the same connected property can answer a locked door,
+including a visitor. The game picks one eligible NPC at random. Owners and
+visitors have the same chance. NPCs need an initialized routine and a usable
+path to reach the player.
 
-- A normal knock reaches owners up to **12 tiles** away and skips sleeping NPCs.
-- Banging reaches up to **24 tiles** and can call a sleeping owner.
-- Distance is horizontal plus vertical tile distance. Even a very large
-  connected zone cannot call an owner beyond that range.
-- Different zones never answer each other's doors. For example, an NPC in
-  `Hayden's tavern - Comon` will not answer a door labeled
-  `Hayden's tavern - Front`. Label the door and the intended answering area with
-  the same full zone name when you want them to work together.
-- Disconnected areas with identical names cannot answer each other's knocks.
-- The player must remain beside the door when selecting a dialog action.
-  An old prompt stops working if the door opens, unlocks, or becomes inactive.
+A knock at `Eveline's House - Front` can reach someone in
+`Eveline's House - Bedroom` through `Eveline's House - Hall`. Label the floor
+under the doors and the connecting tiles. Tiles must share a side. A missing
+tile, a different property, or diagonal contact alone cannot connect rooms.
 
-An eligible owner receives the game's existing `RoutineArgument_AnswerDoor`
-routine, sounds, and memory. Repeated knocks do not restart a local answer
-routine. A distant NPC's answer routine cannot suppress a knock here. NPCs
-still need a usable path to reach the player; knocking does not teleport them
-or change their regular schedules. Doors outside managed property use the
-original game behavior.
+| Door tile | NPC tile | Can hear across connected tiles |
+| --- | --- | --- |
+| `Eveline's House - Front` | `Eveline's House - Bedroom` | Yes |
+| `Eveline - House - Front` | `Eveline - House - Upstairs` | Yes |
+| `Eveline - House - Front` | `Eveline - Garage` | No |
+| `River Inn - Front` | `River Inn - Upstairs - Bedroom` | Yes, with a shared `River Inn` mapping |
+
+For a custom building, create a mapping for the common property name, such as
+`River Inn`. More specific mappings can give rooms their own owners and door
+policies. Without a common parent, separately mapped custom properties stay
+separate. Detached buildings remain separate even if their names and owners match.
+
+- **Knock on the Door** reaches awake NPCs up to **12 tiles** away.
+- **Bang on the Door** reaches up to **24 tiles** and can wake a sleeping NPC.
+- Distance is horizontal plus vertical tile distance. The player must stay
+  beside the door when selecting a dialog action. Old prompts stop working
+  if the door opens, unlocks, or becomes inactive.
+
+The selected NPC uses the game's `RoutineArgument_AnswerDoor` and normal
+dialogue. Another local knock cannot restart an active response. A visitor can
+open the knocked door and pass ordinary locked doors on the route through that
+building. Each lock returns to its previous state as the door opens. Interior
+doors requiring a specific item key keep that requirement. Answering gives
+the visitor no title, keys, or lasting permission. Owner access, private-room
+rules, and vanilla doors outside managed property keep their usual behavior.
 
 ## Refresh, configuration, and persistence
 
@@ -446,7 +457,7 @@ Silverpine installation. The plugin references the installed game, BepInEx,
 and Modding Tools assemblies. Use a .NET 9 SDK for the checks.
 
 The test project also compiles the unmodified native `NPCFunction_OfferBed.cs`
-and `RoutineArgument_LockAllDoors.cs`
+as well as `RoutineArgument_LockAllDoors.cs` and `RoutineArgument_AnswerDoor.cs`
 from your local AssetRipper script export at
 `export/AssetRipper_export_20260722_191903/Scripts/Assembly-CSharp/` beneath the
 game root. Adjust that reference in `Tests/NamedNPCProperty.Tests.csproj` if
@@ -461,7 +472,7 @@ dotnet build 'Plugin Development/NamedNPCProperty/Tests/NamedNPCProperty.Tests.c
 dotnet 'Plugin Development/NamedNPCProperty/Tests/bin/Release/net9.0/NamedNPCProperty.Tests.dll'
 ```
 
-The **395 automated checks** execute the actual ownership controller, name
+The **429 automated checks** execute the actual ownership controller, name
 matcher, transfer, door and sleepover handlers, mapping codec, and metadata store against
 a small simulated world. They cover owner/key changes, rollback, player rights,
 shared owners, version 1 save migration, and local knock boundaries. Sleepover
@@ -488,6 +499,8 @@ preserve access settings through transfers and rollback, and verify legacy save
 and JSON migration, disabled/loading behavior, and compiled door-patch connections.
 Additional checks cover cache invalidation, item discovery, duplicate mapping
 names, nested room transfers, save boundaries and registration cleanup.
+Door tests exercise cross-room responses, visitor access, disconnected buildings,
+lock restoration, and the exported native answer routine through dialogue cleanup.
 Unity rendering and live gameplay require a separate in-game check.
 
 ### Repeating the performance measurements
@@ -507,8 +520,9 @@ The test doubles do not simulate Unity rendering, native engine calls or frame r
 Recommended in-game check: label a small property with a bed and door, assign two
 owners, confirm protection before receiving either key, receive a key at the
 next eligible day, then test door unlocking, building, sleep, save/load, and
-transferring it to another NPC and the player. Check that nearby owners answer
-within the door's exact zone and that owners elsewhere do not. Have a co-owner
+transferring it to another NPC and the player. Knock while a visitor is in a
+connected bedroom and the owner is in another building. Verify that the visitor
+responds and that the lock remains in place afterward. Have a co-owner
 offer a sleepover before receiving a key; verify every shared bed works, the
 allowance survives save/load, and it expires without granting building or door access.
 

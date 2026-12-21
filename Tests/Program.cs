@@ -310,7 +310,7 @@ PropertyController.UnlockObjects(NPCName.Orson);
 Check(inheritedChair.owned, "former native owner's key unlock cannot release the new owner's furniture");
 Check(PropertyController.FindPosition(NPCName.Orson, _ => true) == orson.transform.position, "a former owner with no remaining property gets a safe stationary lookup result");
 
-// Knocks use the door's exact connected zone, with no remote-property fallback.
+// Knocks connect rooms of the same building, with no remote-property fallback.
 for (int x = 100; x <= 125; x++) MapZone.Set(x, 100, "Local House - Front");
 MapZone.Set(100, 101, "Local House - Bedroom");
 MapZone.Set(100, 103, "Local House - Front");
@@ -323,10 +323,11 @@ executor.routines.Clear(); executor.currentRoutine = new();
 haydenExecutor.currentRoutine = new(); otherExecutor.currentRoutine = new();
 hayden.transform.position = new(101, 100); mara.transform.position = new(100, 101); other.transform.position = new(100, 103);
 Player.Instance.transform.position = new(99, 100);
-Check(PropertyController.LocalDoorOwners(localDoor, 12).SequenceEqual(new[] { hayden }), "knock ignores adjacent different-zone owners and nearby disconnected same-name tiles");
+Check(PropertyController.LocalDoorOccupants(localDoor, 12).ToHashSet().SetEquals(new[] { hayden, mara }), "knock crosses connected rooms but excludes nearby disconnected same-name tiles");
+mara.transform.position = new(100, 103);
 PropertyDoors.Knock(localDoor, false);
 Check(haydenExecutor.Starts == 1 && executor.Starts == 0 && otherExecutor.Starts == 0, "only the eligible local owner starts answering");
-Check(haydenExecutor.currentRoutine!.argument is RoutineArgument_AnswerDoor && haydenExecutor.currentRoutine.Target == Player.Instance.transform.position && hayden.Memories.Last().Contains("knocking"), "local response reuses the native answer-door routine and memory at the actual caller's position");
+Check(haydenExecutor.currentRoutine!.argument is RoutineArgument_AnswerDoor && haydenExecutor.currentRoutine.targetPosition == Player.Instance.transform.position && hayden.Memories.Last().Contains("knocking"), "local response reuses the native answer-door routine and memory at the actual caller's position");
 PropertyDoors.Knock(localDoor, false);
 Check(haydenExecutor.Starts == 1 && DialogBox.Instance.Text == "You've already knocked.", "repeated local knock does not restart an existing answer routine");
 haydenExecutor.currentRoutine = new(); hayden.sleeping = true;
@@ -336,18 +337,19 @@ DialogBox.Instance.Options.Single(o => o.Label == "Bang on the Door").Callback!(
 Check(haydenExecutor.Starts == 2 && AudioPlayer.Instance.Sounds.Last() == "sound_interaction_door_bang", "banging can call a sleeping owner inside the same local zone");
 hayden.sleeping = false; haydenExecutor.currentRoutine = new();
 hayden.transform.position = new(113, 100);
-Check(PropertyController.LocalDoorOwners(localDoor, 12).Count == 0 && PropertyController.LocalDoorOwners(localDoor, 24).SequenceEqual(new[] { hayden }), "normal knock and banging use bounded local hearing distances of 12 and 24 tiles");
+Check(PropertyController.LocalDoorOccupants(localDoor, 12).Count == 0 && PropertyController.LocalDoorOccupants(localDoor, 24).SequenceEqual(new[] { hayden }), "normal knock and banging use bounded local hearing distances of 12 and 24 tiles");
 hayden.transform.position = new(125, 100);
-Check(PropertyController.LocalDoorOwners(localDoor, 24).Count == 0, "even a connected same-name zone cannot summon an owner beyond bang range");
+Check(PropertyController.LocalDoorOccupants(localDoor, 24).Count == 0, "even a connected property cannot summon an NPC beyond bang range");
 hayden.transform.position = new(1000, 1000); mara.transform.position = new(101, 100);
 haydenExecutor.currentRoutine = new() { argument = new RoutineArgument_AnswerDoor() }; executor.currentRoutine = new();
 PropertyDoors.Knock(localDoor, false);
 Check(executor.Starts == 1 && haydenExecutor.Starts == 2, "a distant owner's existing answer routine neither suppresses nor answers the local knock");
 mara.transform.position = new(100, 101); executor.currentRoutine = new();
 PropertyDoors.Knock(localDoor, true);
-Check(executor.Starts == 1 && otherExecutor.Starts == 0 && DialogBox.Instance.Text.Contains("anyone coming"), "banging never recruits an owner from another room zone or disconnected property");
+Check(executor.Starts == 2 && otherExecutor.Starts == 0, "banging reaches the connected bedroom and ignores the disconnected property");
+mara.transform.position = new(100, 103); executor.currentRoutine = new();
 other.transform.position = new(102, 100); other.gameObject.SetActive(false);
-Check(PropertyController.LocalDoorOwners(localDoor, 24).Count == 0, "inactive owners cannot answer a knock");
+Check(PropertyController.LocalDoorOccupants(localDoor, 24).Count == 0, "inactive occupants cannot answer a knock");
 other.gameObject.SetActive(true); otherExecutor.currentRoutine = null;
 PropertyDoors.Knock(localDoor, false);
 Check(otherExecutor.Starts == 0, "an uninitialized routine executor is skipped safely");
@@ -600,6 +602,7 @@ Check(Plot.allPlots.Contains(oldPlot) && oldPlot.bounds.xMin == -5 && oldPlot.bo
 
 GlobalPropertyChecks.Run(Check);
 PublicPropertyChecks.Run(Check);
+ConnectedKnockChecks.Run(Check);
 AuditChecks.Run(Check);
 
 // Verify compatibility against the installed game's metadata; no Unity process is launched.
@@ -621,6 +624,11 @@ Check(Native("Turfs").Methods.Any(m => m.Name == "TryGetTurfGameObjects" && m.Pa
 Check(Native("TextInputUI").Methods.Single(m => m.Name == "Open").Parameters.Select(p => p.Name).SequenceEqual(new[] { "labelText", "validateCallback", "submitCallback", "allowClosing" }), "native text-input arguments support the scoped floor-validator patch");
 Check(Native("GrassTileHandler").Methods.Any(m => m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == "SetZoneName")), "native area submission is an instance callback on GrassTileHandler");
 Check(Native("Door").Fields.Any(f => f.Name == "keyItem" && f.FieldType.FullName == "System.String"), "native named-key field remains compatible with managed doors");
+Check(Native("PathfindingEntity").Fields.Any(f => f.Name == "path" && f.FieldType.FullName == "System.Collections.Generic.Queue`1<Direction>") &&
+    Native("PathfindingEntity").Methods.Any(m => m.Name == "GetTargetPosition" && m.IsPublic),
+    "the installed pathfinder exposes the current destination and queued step for a visitor crossing an interior door");
+Check(new[] { "Serialize", "Deserialize" }.All(name => Native("NPCRoutine").Methods.Single(m => m.Name == name)
+    .Body.Instructions.Any(i => Equals(i.Operand, "id"))), "the game saves and restores the native routine ID identifying the knocked entrance");
 Check(Native("Door").Methods.Single(m => m.Name == "TryLock").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "owners") &&
     Native("RoutineArgument_LockAllDoors").Methods.Single(m => m.Name == "OnArrivedAtInitialRoutineTargetPosition").Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "TryLock"),
     "native bulk locking uses the door owner list preserved by the regression scenario");
@@ -670,6 +678,8 @@ Check(plugin.MainModule.Types.Single(t => t.Name == "PropertyStore").Methods.Sin
     i.Operand is MethodReference m && m.DeclaringType.Name == "SerializablePrefabs" && m.Name == "Register"), "compiled persistence uses the documented Modding Tools prefab API");
 Check(plugin.MainModule.Types.Single(t => t.Name == "PropertyDoors").Methods.Single(m => m.Name == "Knock").Body.Instructions.Any(i =>
     i.Operand is MethodReference m && m.DeclaringType.Name == "RoutineArgument_AnswerDoor" && m.Name == ".ctor"), "compiled knock handler constructs the game's existing answer-door argument");
+Check(plugin.MainModule.Types.Single(t => t.Name == "OwnedDoorOpenPatch").Methods.Single(m => m.Name == "Finalizer").Body.Instructions.Any(i =>
+    i.Operand is MethodReference m && m.DeclaringType.Name == "PropertyDoors" && m.Name == "AfterOpen"), "the compiled door finalizer restores temporary visitor locks on every exit");
 Check(new[] { "BedPermissionPatch", "PlayerPropertyPatch", "OwnedDoorEntryPatch" }.All(t => plugin.MainModule.Types.Single(p => p.Name == t).Methods
     .Where(m => m.HasBody).SelectMany(m => m.Body.Instructions).Any(i => i.Operand is MethodReference m && m.Name == "CanPlayerAccess")), "bed, build, and door-entry patches share transfer-aware player permissions");
 Check(new[] { "UnlockPropertyPatch", "PropertyObjectsPatch", "PropertyPositionPatch" }.All(t => plugin.MainModule.Types.Single(p => p.Name == t).Methods

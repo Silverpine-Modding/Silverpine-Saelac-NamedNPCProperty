@@ -12,11 +12,11 @@ internal static class PropertyController
     private const int PlayerNameToken = int.MinValue;
     private sealed class Area
     {
-        internal readonly string Name, Zone;
+        internal readonly string Name, Building;
         internal readonly NPCName[] Owners;
         internal readonly bool PlayerOwned, PublicAccess;
-        internal Area(string name, string zone, NPCName[] owners, bool playerOwned, bool publicAccess = false)
-        { Name = name; Zone = zone; Owners = owners; PlayerOwned = playerOwned; PublicAccess = publicAccess; }
+        internal Area(string name, NPCName[] owners, bool playerOwned, bool publicAccess = false, string? building = null)
+        { Name = name; Building = building ?? name; Owners = owners; PlayerOwned = playerOwned; PublicAccess = publicAccess; }
         internal bool SamePlot(Area other)
         {
             if (PlayerOwned != other.PlayerOwned || Owners.Length != other.Owners.Length) return false;
@@ -40,7 +40,7 @@ internal static class PropertyController
     private static readonly HashSet<NPCName> batchAccess = new();
     private static IReadOnlyList<PropertyRule>? knownProperties, globalProperties;
     private static int playerTileCount;
-    private static readonly Dictionary<Vector2Int, int> zoneComponents = new();
+    private static readonly Dictionary<Vector2Int, int> buildingComponents = new();
     private static readonly Dictionary<MonoBehaviour, OwnershipSnapshot> originals = new();
     private static readonly HashSet<Plot> generatedPlots = new();
     private static readonly HashSet<string> warnedNames = new(StringComparer.OrdinalIgnoreCase);
@@ -78,7 +78,7 @@ internal static class PropertyController
         knownProperties = globalProperties = null;
         playerTileCount = 0;
         Revision++;
-        zoneComponents.Clear();
+        buildingComponents.Clear();
         warnedNames.Clear();
         unmatchedZones.Clear();
         preservedZones.Clear();
@@ -190,11 +190,11 @@ internal static class PropertyController
         resolved.Clear();
         scratch.Clear();
         addedTiles.Clear();
-        bool plotsChanged = rebuildRequired, zonesChanged = rebuildRequired;
+        bool plotsChanged = rebuildRequired, buildingsChanged = rebuildRequired;
         int playerCount = 0;
         knownProperties = globalProperties = null;
         Revision++;
-        var ruleOwners = new Dictionary<PropertyRule, NPCName[]>();
+        var ruleAreas = new Dictionary<PropertyRule, Area>();
         unmatchedZones.Clear();
         preservedZones.Clear();
         scannedTileCount = 0;
@@ -210,17 +210,18 @@ internal static class PropertyController
                 PropertyRule? rule = PropertyStore.Match(label);
                 if (rule != null)
                 {
-                    if (!ruleOwners.TryGetValue(rule, out var owners))
+                    if (!ruleAreas.TryGetValue(rule, out area))
                     {
                         var ids = new HashSet<NPCName>();
                         foreach (string ownerName in rule.Owners)
                             if (npcNames.TryFindNPC(ownerName, out int ownerId)) ids.Add((NPCName)ownerId);
-                        owners = ids.ToArray();
+                        var owners = ids.ToArray();
                         Array.Sort(owners);
-                        ruleOwners.Add(rule, owners);
+                        // Permissions use the most specific rule. The building can
+                        // encompass several rooms with different owners or locks.
+                        area = new Area(rule.Name, owners, rule.PlayerOwned, rule.PublicAccess, BuildingForRule(rule.Name, names));
+                        ruleAreas.Add(rule, area);
                     }
-                    // Keep explicit transfers authoritative even when an NPC owner is absent.
-                    area = new Area(rule.Name, PropertyNames.Normalize(label), owners, rule.PlayerOwned, rule.PublicAccess);
                 }
                 else if (VanillaProperties.Contains(label))
                 {
@@ -234,7 +235,7 @@ internal static class PropertyController
                     bool matched = names.TryResolve(label, out int id, out bool ambiguous);
                     bool playerOwned = id == PlayerNameToken;
                     area = matched ? new Area(PropertyNames.GetPropertyName(label, playerOwned ? Player.Instance.playerName : DisplayName((NPCName)id)),
-                        PropertyNames.Normalize(label), playerOwned ? Array.Empty<NPCName>() : new[] { (NPCName)id }, playerOwned) : null;
+                        playerOwned ? Array.Empty<NPCName>() : new[] { (NPCName)id }, playerOwned) : null;
                     if (ambiguous && warnedNames.Add(label))
                         Plugin.Log.LogWarning($"Skipped ambiguous property '{label}': more than one NPC matches. Use a unique full NPC name.");
                     if (!matched) unmatchedZones[PropertyNames.Normalize(label)] = ambiguous
@@ -248,16 +249,16 @@ internal static class PropertyController
             if (area.PlayerOwned) playerCount++;
             if (!tiles.TryGetValue(entry.Key, out var old))
             {
-                plotsChanged = zonesChanged = true;
+                plotsChanged = buildingsChanged = true;
                 if (!discoverItems) addedTiles.Add(entry.Key);
             }
             else
             {
                 if (!plotsChanged && !old.SamePlot(area)) plotsChanged = true;
-                if (!zonesChanged && !old.Zone.Equals(area.Zone, StringComparison.OrdinalIgnoreCase)) zonesChanged = true;
+                if (!buildingsChanged && !old.Building.Equals(area.Building, StringComparison.OrdinalIgnoreCase)) buildingsChanged = true;
             }
         }
-        if (scratch.Count != tiles.Count) plotsChanged = zonesChanged = true;
+        if (scratch.Count != tiles.Count) plotsChanged = buildingsChanged = true;
         (tiles, scratch) = (scratch, tiles);
         playerTileCount = playerCount;
         if (plotsChanged)
@@ -265,8 +266,25 @@ internal static class PropertyController
             RebuildPlots();
             Plugin.Log.LogInfo($"Named property: {tiles.Count} tiles, {ownerPositions.Count} NPC owner(s), {playerTileCount} player-owned tiles.");
         }
-        if (zonesChanged) RebuildZoneComponents();
+        if (buildingsChanged) RebuildBuildingComponents();
         rebuildRequired = false;
+    }
+
+    private static string BuildingForRule(string name, PropertyNames names)
+    {
+        // Keep the property word in "Eveline - House", even for a separately
+        // mapped bedroom inside an otherwise automatically detected house.
+        if (names.TryResolve(name, out int id, out _))
+            return PropertyNames.GetPropertyName(name, id == PlayerNameToken ? lastPlayerName : DisplayName((NPCName)id));
+
+        // Arbitrary labels use the outermost mapped parent in either scope.
+        // Without one, independent mappings remain separate properties.
+        for (int i = name.IndexOf(" - ", StringComparison.Ordinal); i > 0; i = name.IndexOf(" - ", i + 1, StringComparison.Ordinal))
+        {
+            string parent = name.Substring(0, i);
+            if (PropertyStore.Index.Contains(parent) || GlobalProperties.Index.Contains(parent)) return parent;
+        }
+        return name;
     }
 
     private static void RebuildPlots()
@@ -284,8 +302,8 @@ internal static class PropertyController
         generatedPlots.RemoveWhere(plot => plot == null);
         foreach (var plot in generatedPlots)
             reusable[new Vector2Int(plot.bounds.xMin, plot.bounds.yMin)] = plot;
-        // Compact boxes share the same owner set and player access. Room names
-        // remain in the tile data used for local knocks and property transfers.
+        // Compact boxes share the same owners and player access. The building
+        // boundaries used for knocking are independent of the overlay boxes.
         var groups = new Dictionary<(string owners, bool player), (NPCName[] owners, List<Vector2Int> positions)>();
         var areaGroups = new Dictionary<Area, List<Vector2Int>>();
         foreach (var entry in tiles)
@@ -556,16 +574,16 @@ internal static class PropertyController
 
     private static readonly Vector2Int[] directions = { new(1, 0), new(-1, 0), new(0, 1), new(0, -1) };
 
-    private static void RebuildZoneComponents()
+    private static void RebuildBuildingComponents()
     {
-        zoneComponents.Clear();
+        buildingComponents.Clear();
         int component = 0;
         var pending = new Queue<Vector2Int>();
         foreach (var entry in tiles)
         {
-            if (zoneComponents.ContainsKey(entry.Key)) continue;
+            if (buildingComponents.ContainsKey(entry.Key)) continue;
             component++;
-            zoneComponents[entry.Key] = component;
+            buildingComponents[entry.Key] = component;
             pending.Enqueue(entry.Key);
             while (pending.Count > 0)
             {
@@ -573,26 +591,42 @@ internal static class PropertyController
                 foreach (var direction in directions)
                 {
                     var neighbor = new Vector2Int(p.x + direction.x, p.y + direction.y);
-                    if (tiles.TryGetValue(neighbor, out var area) && string.Equals(area.Zone, entry.Value.Zone, StringComparison.OrdinalIgnoreCase) &&
-                        zoneComponents.TryAdd(neighbor, component)) pending.Enqueue(neighbor);
+                    if (tiles.TryGetValue(neighbor, out var area) && string.Equals(area.Building, entry.Value.Building, StringComparison.OrdinalIgnoreCase) &&
+                        buildingComponents.TryAdd(neighbor, component)) pending.Enqueue(neighbor);
                 }
             }
         }
     }
 
-    internal static List<NeuralNPC> LocalDoorOwners(Door door, int range)
+    internal static string? BuildingAt(Vector2Int position)
     {
+        Refresh();
+        return Ready && tiles.TryGetValue(position, out var area) ? area.Building : null;
+    }
+
+    internal static bool OnResponseRoute(Vector2Int entrance, string building, Vector2Int here, Vector2Int door)
+    {
+        return string.Equals(BuildingAt(entrance), building, StringComparison.OrdinalIgnoreCase) &&
+            buildingComponents.TryGetValue(entrance, out int component) &&
+            buildingComponents.TryGetValue(here, out int occupant) && occupant == component &&
+            buildingComponents.TryGetValue(door, out int next) && next == component;
+    }
+
+    internal static List<NeuralNPC> LocalDoorOccupants(Door door, int range)
+    {
+        var occupants = new List<NeuralNPC>();
         var position = door.transform.GetVector2IntPosition();
-        var residents = new List<NeuralNPC>();
-        if (!TryOwners(position, out var owners) || !zoneComponents.TryGetValue(position, out int component)) return residents;
-        foreach (var owner in owners)
+        Refresh();
+        if (!Ready || !buildingComponents.TryGetValue(position, out int component)) return occupants;
+        foreach (var npc in NeuralNPC.neuralNPCs.Values)
         {
-            if (!NeuralNPC.neuralNPCs.TryGetValue(owner, out var npc) || npc == null || !npc.gameObject.activeInHierarchy) continue;
+            if (npc == null || npc.npcName == NPCName.None || !npc.gameObject.activeInHierarchy ||
+                (npc.IsCustomNPC() && npc.GetComponent<CustomNPCHandler>() == null)) continue;
             var here = npc.transform.GetVector2IntPosition();
             if (Math.Abs((long)here.x - position.x) + Math.Abs((long)here.y - position.y) <= range &&
-                zoneComponents.TryGetValue(here, out int npcComponent) && npcComponent == component) residents.Add(npc);
+                buildingComponents.TryGetValue(here, out int npcComponent) && npcComponent == component) occupants.Add(npc);
         }
-        return residents;
+        return occupants;
     }
 
     internal static string Summary()

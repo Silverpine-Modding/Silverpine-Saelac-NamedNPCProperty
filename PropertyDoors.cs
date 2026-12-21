@@ -1,5 +1,7 @@
 using HarmonyLib;
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using UnityEngine;
 
@@ -8,7 +10,9 @@ namespace NamedNPCProperty;
 internal static class PropertyDoors
 {
     internal const int KnockRange = 12, BangRange = 24;
+    private const string AnswerId = Plugin.PluginGuid + ".Answer:";
     private static readonly System.Reflection.FieldInfo KeyItem = AccessTools.Field(typeof(Door), "keyItem");
+    private static readonly System.Reflection.FieldInfo Path = AccessTools.Field(typeof(PathfindingEntity), "path");
 
     internal static bool AllowLock(Door door)
     {
@@ -63,14 +67,52 @@ internal static class PropertyDoors
         return caller.TryGetComponent<NeuralNPC>(out var npc) && door.owners != null && door.owners.Contains(npc.npcName);
     }
 
-    internal static void BeforeOpen(Door door, GameObject caller)
+    // Return true only for a guest's temporary passage. The normal owner and
+    // key paths still unlock doors exactly as they did before.
+    internal static bool BeforeOpen(Door door, GameObject caller)
     {
         // Door.Deserialize opens saved doors with the door itself as caller.
         // Its saved owner list has not been read yet, so wait for the read hook.
-        if (caller == door.gameObject) return;
+        if (caller == door.gameObject) return false;
         PropertyController.SyncObject(door);
-        if (door.isLocked && !door.IsOpen && door.gameObject.activeInHierarchy &&
-            PropertyController.TryOwners(door.transform.GetVector2IntPosition(), out _) && Authorized(door, caller)) door.isLocked = false;
+        if (!door.isLocked || door.IsOpen || !door.gameObject.activeInHierarchy ||
+            !PropertyController.TryOwners(door.transform.GetVector2IntPosition(), out _)) return false;
+        bool guest = !Authorized(door, caller);
+        if (guest && !AnsweringDoor(door, caller)) return false;
+        door.isLocked = false;
+        return guest;
+    }
+
+    internal static void AfterOpen(Door door, bool temporary)
+    {
+        if (temporary && door != null) door.isLocked = true;
+    }
+
+    private static bool AnsweringDoor(Door door, GameObject caller)
+    {
+        if (caller == null || !caller.activeInHierarchy || !caller.TryGetComponent<NeuralNPC>(out _) ||
+            !caller.TryGetComponent<NPCRoutineExecutor>(out var executor)) return false;
+        var routine = executor.currentRoutine;
+        if (routine?.id == null || !routine.id.StartsWith(AnswerId, StringComparison.Ordinal) ||
+            routine.GetRoutineArgument<RoutineArgument_AnswerDoor>() == null) return false;
+
+        // The native routine ID survives saving and suspended overrides. Only
+        // the CURRENT answer may use the door, at the original property.
+        var parts = routine.id.Substring(AnswerId.Length).Split(new[] { ':' }, 3);
+        if (parts.Length != 3 || !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int x) ||
+            !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int y)) return false;
+        var entrance = new Vector2Int(x, y);
+        var here = caller.transform.GetVector2IntPosition();
+        var next = door.transform.GetVector2IntPosition();
+        if (Math.Abs((long)here.x - next.x) + Math.Abs((long)here.y - next.y) != 1 ||
+            !PropertyController.OnResponseRoute(entrance, parts[2], here, next)) return false;
+        if (next == entrance) return true;
+
+        // A visitor in a bedroom may need to pass an interior door first.
+        // Allow only the actual next path step, never a keyed shortcut.
+        return string.IsNullOrEmpty(KeyItem.GetValue(door) as string) &&
+            caller.TryGetComponent<PathfindingEntity>(out var mover) && mover.GetTargetPosition() == routine.targetPosition &&
+            Path?.GetValue(mover) is Queue<Direction> path && path.Count != 0 && here.GetDirectionPosition(path.Peek()) == next;
     }
 
     internal static void ShowKnockDialog(Door door)
@@ -103,16 +145,20 @@ internal static class PropertyDoors
     internal static void Knock(Door door, bool bang)
     {
         if (!CanUse(door)) return;
-        var residents = PropertyController.LocalDoorOwners(door, bang ? BangRange : KnockRange)
-            .Where(n => n.GetComponent<NPCRoutineExecutor>()?.currentRoutine != null).ToList();
-        // The duplicate check is local too: a different property's answer-door routine
-        // cannot suppress a knock here.
-        if (residents.Any(n => n.GetComponent<NPCRoutineExecutor>()!.GetCurrentAndPreOverrideRoutines()
-            .Any(r => r.GetRoutineArgument<RoutineArgument_AnswerDoor>() != null)))
-        { DialogBox.Instance.DisplayTextNoDialog("You've already knocked."); return; }
+        var position = door.transform.GetVector2IntPosition();
+        string? building = PropertyController.BuildingAt(position);
+        if (building == null) return;
+        var eligible = new List<(NeuralNPC npc, NPCRoutineExecutor executor)>();
+        foreach (var occupant in PropertyController.LocalDoorOccupants(door, bang ? BangRange : KnockRange))
+        {
+            var executor = occupant.GetComponent<NPCRoutineExecutor>();
+            if (executor?.currentRoutine == null) continue;
+            if (executor.GetCurrentAndPreOverrideRoutines().Any(r => r.GetRoutineArgument<RoutineArgument_AnswerDoor>() != null))
+            { DialogBox.Instance.DisplayTextNoDialog("You've already knocked."); return; }
+            if (bang || !occupant.sleeping) eligible.Add((occupant, executor));
+        }
         AudioPlayer.Instance.PlayAudioAtPosition(bang ? "sound_interaction_door_bang" : "sound_interaction_door_knock",
-            1f, door.transform.GetVector2IntPosition());
-        var eligible = residents.Where(n => bang || !n.sleeping).ToList();
+            1f, position);
         if (eligible.Count == 0)
         {
             if (bang) DialogBox.Instance.DisplayTextNoDialog("There doesn't seem to be anyone coming.");
@@ -120,12 +166,16 @@ internal static class PropertyDoors
                 new DialogOption("Leave", null), new DialogOption("Bang on the Door", () => Knock(door, true)));
             return;
         }
-        var npc = eligible[UnityEngine.Random.Range(0, eligible.Count)];
+        var responder = eligible[UnityEngine.Random.Range(0, eligible.Count)];
+        var npc = responder.npc;
         string action = bang ? "banging" : "knocking";
         DialogBox.Instance.DisplayTextNoDialog("You can hear shuffling inside.");
-        npc.AddThingThatHappened(npc.GetFinalName() + " heard someone " + action + " on " + npc.Pronouns.His() + " door.");
+        npc.AddThingThatHappened(npc.GetFinalName() + " heard someone " + action + " on the door at " + building + ".");
         string activity = "answering the " + action + " at the door";
-        npc.GetComponent<NPCRoutineExecutor>()!.StartOverrideRoutine(new NPCRoutine(activity, activity, activity,
-            Player.Instance.transform.GetVector2IntPosition(), new RoutineArgument_AnswerDoor()));
+        responder.executor.StartOverrideRoutine(new NPCRoutine(activity, activity, activity,
+            Player.Instance.transform.GetVector2IntPosition(), new RoutineArgument_AnswerDoor())
+        {
+            id = FormattableString.Invariant($"{AnswerId}{position.x}:{position.y}:{building}")
+        });
     }
 }

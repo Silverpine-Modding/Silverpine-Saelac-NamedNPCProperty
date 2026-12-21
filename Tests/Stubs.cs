@@ -97,6 +97,8 @@ public class NeuralNPC : UnityEngine.MonoBehaviour
     public bool sleeping;
     public readonly PronounSet Pronouns = new();
     public readonly List<string> Memories = new();
+    public int Dialogs;
+    public void TryTriggerDialog() => Dialogs++;
     public void AddThingThatHappened(string text) => Memories.Add(text);
     public int relationshipLevel;
     public string GetFinalName() => finalName;
@@ -129,9 +131,29 @@ public class Door : UnityEngine.MonoBehaviour
     }
     public void OnInteract(UnityEngine.GameObject caller)
     {
-        NamedNPCProperty.PropertyDoors.BeforeOpen(this, caller);
-        if (!isLocked) IsOpen = !IsOpen;
+        if (IsOpen) { IsOpen = false; return; }
+        bool temporary = NamedNPCProperty.PropertyDoors.BeforeOpen(this, caller);
+        try { if (!isLocked) IsOpen = true; }
+        finally { NamedNPCProperty.PropertyDoors.AfterOpen(this, temporary); }
     }
+}
+public enum Direction { Up, Down, Left, Right }
+public static class PositionExtensions
+{
+    public static bool IsAdjacent(this UnityEngine.Vector2Int first, UnityEngine.Vector2Int second) =>
+        Math.Abs(first.x - second.x) + Math.Abs(first.y - second.y) == 1;
+    public static UnityEngine.Vector2Int GetDirectionPosition(this UnityEngine.Vector2Int p, Direction direction) => direction switch
+    {
+        Direction.Left => new(p.x - 1, p.y), Direction.Right => new(p.x + 1, p.y),
+        Direction.Up => new(p.x, p.y + 1), _ => new(p.x, p.y - 1)
+    };
+}
+public class PathfindingEntity : UnityEngine.MonoBehaviour
+{
+    private readonly Queue<Direction> path = new();
+    public UnityEngine.Vector2Int target;
+    public UnityEngine.Vector2Int GetTargetPosition() => target;
+    public void Next(Direction direction) { path.Clear(); path.Enqueue(direction); }
 }
 public class Bed : UnityEngine.MonoBehaviour
 {
@@ -190,10 +212,13 @@ public class Inventory
     public Item? GetItemWithPredicate(Predicate<Item> predicate) => items.Find(predicate);
 }
 public class WorldInventory { public Inventory inventory = new(); }
+public class StatusEffect_Interacting { }
+public class StatusEffectsTarget { public void RemoveStatusEffectsOfType<T>() { } }
 public class Player : UnityEngine.MonoBehaviour
 {
     public static Player Instance = null!;
     public WorldInventory worldInventory = new();
+    public StatusEffectsTarget statusEffectsTarget = new();
     public string playerName = "Player";
 }
 public class WorldInfoManager : UnityEngine.MonoBehaviour
@@ -285,26 +310,37 @@ public class RoutineArgument_SeekPlayerAndTalk
 public class NPCRoutine
 {
     public NPCRoutineExecutor executor = null!;
+    public string id = "new_routine";
     public object? argument;
-    public UnityEngine.Vector2Int Target;
+    public UnityEngine.Vector2Int targetPosition;
     public NPCRoutine() { }
     public NPCRoutine(string a, string b, string c, UnityEngine.Vector2Int target, params object[] arguments)
-    { Target = target; argument = arguments.FirstOrDefault(); }
+    { targetPosition = target; argument = arguments.FirstOrDefault(); }
     public T? GetRoutineArgument<T>() where T : class => argument as T;
 }
 public class NPCRoutineExecutor : UnityEngine.MonoBehaviour
 {
+    public NeuralNPC neuralNPC => GetComponent<NeuralNPC>()!;
     public List<NPCRoutine> routines = new();
     public NPCRoutine? currentRoutine = new();
     public int Starts;
-    public void StartOverrideRoutine(NPCRoutine routine) { currentRoutine = routine; Starts++; }
+    public void StartOverrideRoutine(NPCRoutine routine)
+    {
+        currentRoutine = routine;
+        routine.executor = this;
+        if (routine.argument is RoutineArgument argument) argument.routine = routine;
+        Starts++;
+    }
+    public void StopOverrideRoutine(NPCRoutine routine) { if (routine == currentRoutine) currentRoutine = new(); }
     public List<NPCRoutine> GetCurrentAndPreOverrideRoutines() => (currentRoutine != null ? new[] { currentRoutine } : Array.Empty<NPCRoutine>()).Concat(routines).ToList();
 }
-public class RoutineArgument_AnswerDoor { }
+public interface IHappeningRoutineArgument { bool TryGetHappeningString(out string happeningString); }
 public class RoutineArgument
 {
     public NPCRoutine routine = null!;
     public virtual void OnArrivedAtInitialRoutineTargetPosition() { }
+    public virtual void OnPostProcessTurn() { }
+    public virtual void OnAfterEndOfDialogCleanup() { }
 }
 public class CustomContentDefinition_NPC
 {
